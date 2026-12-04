@@ -134,8 +134,16 @@ class SiteTests(unittest.TestCase):
     def test_title_menu_and_guide_are_separate_portable_entrypoints(self):
         menu = self.pages[(self.output / 'index.html').resolve()]
         guide = self.pages[(self.output / 'guide.html').resolve()]
-        self.assertTrue(any(tag == 'nav' and 'game-menu' in attrs.get('class', '').split()
-                            for tag, attrs in menu.elements))
+        html = (self.output / 'index.html').read_text()
+        nav = re.search(r'<nav class="game-menu"[^>]*>.*?</nav>', html, re.DOTALL)
+        self.assertIsNotNone(nav)
+        choices = [(a.text.strip(), a.get('href'), 'selected' in a.get('class', '').split())
+                   for a in ElementTree.fromstring(nav.group()).iter('a')]
+        self.assertEqual(choices, [
+            ('Installation', 'guides/install.html', True),
+            ('API', 'api.html', False),
+            ('Examples', 'examples.html', False),
+        ])
         self.assertNotIn('guide-search', menu.ids)
         self.assertIn('guide-search', guide.ids)
         menu_scripts = [attrs.get('src') for tag, attrs in menu.elements if tag == 'script']
@@ -143,23 +151,26 @@ class SiteTests(unittest.TestCase):
         self.assertNotIn('assets/site.js', menu_scripts)
         guide_scripts = [attrs.get('src') for tag, attrs in guide.elements if tag == 'script']
         self.assertIn('assets/site.js', guide_scripts)
-        for route in ('guide.html', 'guides/first-game.html', 'examples.html', 'guides/install.html'):
+        for route in ('guide.html', 'api.html', 'examples.html', 'guides/install.html'):
             self.assertIn(route, menu.links)
             for base in ('https://mtile.example/', 'https://mtile.example/projects/mtile/'):
                 with self.subTest(base=base, route=route):
                     self.assertEqual(urljoin(base + 'index.html', route), base + route)
         self.assertEqual(build.DOC_ROUTES[(build.ROOT / 'docs/README.md').resolve()], 'guide.html')
 
-    def test_download_is_primary_and_examples_use_the_installed_cli(self):
+    def test_guide_download_is_primary_and_examples_use_the_installed_cli(self):
         releases = 'https://github.com/drpaneas/mtile/releases/latest'
         checksums = releases + '/download/examples.sha256'
-        for route, primary_class in [('index.html', 'selected'), ('guide.html', 'primary')]:
-            page = self.pages[(self.output / route).resolve()]
-            actions = [attrs['href'] for tag, attrs in page.elements
-                       if tag == 'a' and primary_class in attrs.get('class', '').split()]
-            self.assertIn(releases, actions, route)
-            self.assertIn(checksums, page.links, route)
-            self.assertIn('guides/install.html#verify-the-hello-rom', page.links, route)
+        menu = self.pages[(self.output / 'index.html').resolve()]
+        self.assertNotIn(releases, menu.links)
+        self.assertNotIn(checksums, menu.links)
+        self.assertIn('guides/install.html#verify-the-hello-rom', menu.links)
+        guide = self.pages[(self.output / 'guide.html').resolve()]
+        actions = [attrs['href'] for tag, attrs in guide.elements
+                   if tag == 'a' and 'primary' in attrs.get('class', '').split()]
+        self.assertIn(releases, actions)
+        self.assertIn(checksums, guide.links)
+        self.assertIn('guides/install.html#verify-the-hello-rom', guide.links)
 
         install_path = (self.output / 'guides/install.html').resolve()
         install = self.pages[install_path]

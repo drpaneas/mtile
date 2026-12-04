@@ -76,8 +76,7 @@ editing examples, also check runtime behavior and native asset validation. Updat
 required by [AGENTS.md](../AGENTS.md).
 
 `index.html` is the title/menu screen; `guide.html` is the guide landing page.
-The menu leads with the latest desktop release, followed by installation,
-Coin Quest and the examples. The header links directly to the guide.
+The menu lists Installation, API and Examples. The header links directly to the guide.
 The guide keeps the existing lesson, category, API, example, and long-guide
 routes. Its navigation includes a return to the title screen.
 
@@ -112,7 +111,7 @@ environment. To republish, run the workflow manually on `main`.
 
 The selected direction evokes an indigo GBA and the instruction booklet in its
 box. The title screen uses a CSS console shell, a dark screen, a green power
-light, and four real navigation choices. The guide carries that identity into
+light, and three navigation choices. The guide carries that identity into
 cream reading surfaces, indigo chapter navigation, soft corners, and readable prose.
 See [DESIGN.md](DESIGN.md) for the design system and maintenance guidance.
 

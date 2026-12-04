@@ -54,8 +54,8 @@ application, title menu, and guide on the same identity.
 
 ## Routes and source ownership
 
-- `index.html` is the title/menu screen. Its four menu items are the latest desktop
-  release, installation instructions, Coin Quest, and the examples.
+- `index.html` is the title/menu screen. Its three choices are Installation, API
+  and Examples. Installation is selected by default.
 - `guide.html` is the normal guide landing page. Guides, lessons, categories,
   API pages, and examples retain their existing routes.
 - The menu's “Open the guide” link provides direct access to the guide. Guide
@@ -71,7 +71,7 @@ intact when changing presentation.
 ## Menu composition
 
 The title screen places the headline above a CSS handheld illustration. The
-shared mTile logo sits inside its screen, followed by four ordinary HTML links.
+shared mTile logo sits inside its screen, followed by three ordinary HTML links.
 They should read as choices in a game menu while remaining useful navigation.
 A cream selection row and small coral arrow show the selected choice; focus
 must remain visible independently of that treatment.

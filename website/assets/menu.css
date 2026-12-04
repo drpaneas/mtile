@@ -117,6 +117,7 @@ a {
   overflow:hidden;
   display:flex;
   flex-direction:column;
+  justify-content:safe center;
   align-items:center;
   padding:25px 35px 20px;
   color:#f4edcd;

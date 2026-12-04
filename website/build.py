@@ -64,6 +64,7 @@ GUIDES = [
 # earlier search index cached. Keep this stable until indexed content changes.
 SEARCH_VERSION = hashlib.sha256(
     json.dumps([CATEGORIES, APIS, GUIDES], sort_keys=True).encode()
+    + (SITE / 'templates/menu.html').read_bytes()
     + b''.join((ROOT / source).read_bytes() for _, _, _, source, _ in GUIDES)
 ).hexdigest()[:12]
 STYLESHEET_VERSION = hashlib.sha256((SITE / 'assets/site.css').read_bytes()).hexdigest()[:12]
@@ -316,7 +317,7 @@ def build(output):
     menu = (SITE / 'templates/menu.html').read_text()
     (output / 'index.html').write_text(menu, encoding='utf-8')
     written.add('index.html')
-    search.append({'title': 'mTile title screen', 'description': 'Download mTile for your desktop, play Coin Quest, or open the guide.', 'url': 'index.html', 'category': '', 'text': 'Download mTile GitHub Releases examples.sha256 Verify the Hello ROM Installation Play Coin Quest Cartridge shelf'})
+    search.append({'title': 'mTile title screen', 'description': 'Install mTile, look up Lua functions and explore playable Game Boy Advance examples.', 'url': 'index.html', 'category': '', 'text': 'Installation API Examples'})
 
     hero = f'''<section class="welcome"><div class="welcome-copy"><h1>Make the game <br>you wish you had.</h1><p>Download mTile for Windows, macOS or Linux. Extract the archive and double-click Mtile to play Coin Quest. The editor, compiler and preview player are included.</p>
 <div class="start-scene">
