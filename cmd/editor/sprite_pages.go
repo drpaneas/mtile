@@ -89,35 +89,6 @@ func (g *Game) addObjPage() error {
 	return nil
 }
 
-// Cameras keep global sheet coordinates so existing selection, paste and pose
-// overlays continue to address the same tiles. The visible bounds are one page.
-func (g *Game) fitObjPageCamera() {
-	p := g.currentObjPageRect()
-	canvas := g.sheetGridCanvas()
-	if p.W <= 0 || p.H <= 0 {
-		return
-	}
-	// Match the Background editing surface: fit each axis to the available
-	// canvas. Pose previews still display the artwork at its true aspect ratio.
-	g.sheetCam.Zoom = min(float64(canvas.W)/float64(p.W), spriteSheetMaxFitZoom)
-	g.sheetCam.ZoomY = min(float64(canvas.H)/float64(p.H), spriteSheetMaxFitZoom)
-	g.sheetCam.X, g.sheetCam.Y = float64(p.X/8), float64(p.Y/8)
-	g.clampObjPageCamera(canvas)
-}
-
-func (g *Game) clampObjPageCamera(canvas editor.Rect) {
-	p := g.currentObjPageRect()
-	spanX, spanY := g.sheetCam.VisibleSpan(canvas)
-	clamp := func(value, start, length, span float64) float64 {
-		if span >= length {
-			return start
-		}
-		return min(max(value, start), start+length-span)
-	}
-	g.sheetCam.X = clamp(g.sheetCam.X, float64(p.X/8), float64(p.W/8), spanX)
-	g.sheetCam.Y = clamp(g.sheetCam.Y, float64(p.Y/8), float64(p.H/8), spanY)
-}
-
 type objPageBarLayout struct {
 	Prev, Next, Paste, Add editor.Rect
 	Tabs                   []editor.Rect
@@ -157,7 +128,8 @@ func (g *Game) drawObjPageHeader(screen *ebiten.Image) {
 		capacity = "BANK FULL"
 	}
 	metaX := x + uiTextWidth("OBJ PAGES") + 12
-	metaWidth := sheetPanelRect.X + sheetPanelRect.W - 14 - metaX
+	standard, _ := sheetViewButtons()
+	metaWidth := standard.X - 10 - metaX
 	meta := fmt.Sprintf("%d × %d PX · %d TILES · %s", p.W, p.H, p.W/8*(p.H/8), capacity)
 	if smallTextWidth(meta) > metaWidth {
 		meta = fmt.Sprintf("%d × %d PX · %s", p.W, p.H, capacity)
@@ -313,14 +285,4 @@ func (g *Game) pageSafeSelection(col, row, width, height int) (int, int, int, in
 	col = min(max(col, p.X/8), (p.X+p.W)/8-1)
 	row = min(max(row, p.Y/8), (p.Y+p.H)/8-1)
 	return col, row, min(width, (p.X+p.W)/8-col), min(height, (p.Y+p.H)/8-row)
-}
-
-func (g *Game) sheetContentClip(canvas editor.Rect) editor.Rect {
-	if !g.objEditing {
-		return canvas
-	}
-	p := g.currentObjPageRect()
-	board := sheetCameraRect(g.sheetCam, canvas, p.X/8, p.Y/8, p.W/8, p.H/8)
-	board, _ = intersectEditorRects(board, canvas)
-	return board
 }

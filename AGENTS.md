@@ -1,5 +1,13 @@
 # Mtile repository instructions
 
+## Game projects
+
+When making, porting or changing a game, use the
+[game authoring guide](cmd/mtile/guides/game.md). Choose features and
+tests that fit the design and preserve the user's editing workflow.
+Examples illustrate specific games. Do not infer required room counts,
+screen layouts, renderers or assets from them.
+
 ## Public Lua API renderer classification is mandatory
 
 Any change that adds, renames, removes, or changes the semantics of a public

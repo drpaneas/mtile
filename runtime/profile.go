@@ -127,6 +127,70 @@ func (c *Context) EndFrameProfile() {
 	}
 }
 
+// BeginDisplayFrame is the opt-in teaching clock's loop boundary. Input and
+// rendering run inside this VBlank so the next scan shows this update, rather
+// than a result queued behind the ordinary two-display-frame pace.
+func (c *Context) BeginDisplayFrame() {
+	c.WaitForPresentWindow()
+	hw.StartFrameCycleCounter()
+}
+
+// EndDisplayFrame measures the entire active update/draw/present window. A
+// missed VBlank is counted even if work consumed less than a whole LCD frame.
+// The generated display loop reserves its commit with CanPresentDisplayFrame.
+// stat() retains its established two-display-frame CPU units in this profile.
+func (c *Context) EndDisplayFrame() {
+	if c == nil {
+		return
+	}
+	cycles := hw.ReadFrameCycleCounter()
+	c.profileFrames++
+	c.lastFrameCycles = cycles
+	if cycles > c.maxFrameCycles {
+		c.maxFrameCycles = cycles
+	}
+	const vblankCycles = (scanlinesPerFrame - ScreenHeight) * cyclesPerScanline
+	if cycles >= vblankCycles || hw.GetReg16(hw.VCOUNT) < ScreenHeight {
+		c.profileMisses++
+	}
+}
+
+// BeginMode0DisplayFrame starts one input/update/render operation in the
+// visible interval. CPU render work only stages shadows; PresentRender keeps
+// its existing independently guarded VBlank commit.
+func (c *Context) BeginMode0DisplayFrame() {
+	if c != nil {
+		c.mode0DisplayPace = true
+		c.lastFrameCycles = 0
+	}
+	hw.StartFrameCycleCounter()
+}
+
+// PrepareMode0DisplayPresent records work before the explicit VBlank wait.
+// accountPostPaceWork adds the actual transfer, excluding deliberate idle time.
+func (c *Context) PrepareMode0DisplayPresent() {
+	if c != nil {
+		c.lastFrameCycles = hw.ReadFrameCycleCounter()
+	}
+}
+
+// EndMode0DisplayFrame counts the physical one-frame deadline, including a
+// deferred presentation and debug publication. It does not certify a scene's
+// transfer size: PresentRender retains its complete-window reservation.
+func (c *Context) EndMode0DisplayFrame() {
+	if c == nil {
+		return
+	}
+	c.profileFrames++
+	if hw.ReadFrameCycleCounter() >= cyclesPerFrame {
+		c.profileMisses++
+	}
+	if c.lastFrameCycles > c.maxFrameCycles {
+		c.maxFrameCycles = c.lastFrameCycles
+	}
+	c.mode0DisplayPace = false
+}
+
 // 30 Hz pacing. The GBA LCD always scans at 59.73 Hz; a stable 30 Hz game
 // presents on every second VBlank. The LCD event counter remains truthful
 // when a long audio IRQ delays the main loop past an entire visible interval.
@@ -177,7 +241,7 @@ func (c *Context) accountPostPaceWork(work, elapsed uint32) {
 	if c.lastFrameCycles > c.maxFrameCycles {
 		c.maxFrameCycles = c.lastFrameCycles
 	}
-	if prePresent < 2*cyclesPerFrame && elapsed >= 2*cyclesPerFrame {
+	if !c.mode0DisplayPace && prePresent < 2*cyclesPerFrame && elapsed >= 2*cyclesPerFrame {
 		c.profileMisses++
 	}
 }

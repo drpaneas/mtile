@@ -14,7 +14,6 @@ const (
 	mode0PackedObjectEntryLimit   = 8
 	mode0PackedObjectTileCapacity = 32
 	mode0OBJCoordinatePeriod      = 256
-	mode0TextGlyphWidth           = 6
 	mode0TextLineHeight           = runtimeapi.FontCellHeight
 	mode0ScreenWidth              = 240
 )
@@ -83,10 +82,14 @@ func mode0ObjectBudgetForDraw(chunk *luaparser.Chunk, draw *luaparser.FunctionDe
 	if err != nil {
 		return mode0ObjectBudget{}
 	}
-	return mode0ObjectBudgetFromOps(chunk, draw, ops, unbounded, opts)
+	return mode0ObjectBudgetFromOps(chunk, draw, ops, unbounded, mode0TextOptions(chunk, ops, opts))
 }
 
 func mode0ObjectBudgetFromOps(chunk *luaparser.Chunk, draw *luaparser.FunctionDeclStmt, ops []mode0DrawOp, unbounded bool, opts Options) mode0ObjectBudget {
+	packedText := mode0PackedText(ops, opts)
+	if packedText {
+		ops = mode0CoalesceText(ops, opts)
+	}
 	packing := mode0ObjectPackingEligible(chunk, opts)
 	budget := mode0ObjectBudget{PackingEnabled: packing}
 	planner := mode0PackingBudgetPlanner{enabled: packing}
@@ -206,9 +209,29 @@ func mode0ObjectBudgetFromOps(chunk *luaparser.Chunk, draw *luaparser.FunctionDe
 			for i := 0; i < copies; i++ {
 				mergeMode0LineProfile(&staticCycles, &dynamicCycles, yExpr, &profile)
 			}
+		case "textbatch":
+			r := op.textRect
+			w, h, _, _ := runtimeapi.Mode0TextSurfacePlan(r[2]-r[0], r[3]-r[1])
+			objects := runtimeapi.Mode0TextSurfaceObjectBound(r[2]-r[0], r[3]-r[1])
+			budget.OAMEntries += objects * copies
+			budget.TextEntries += objects * copies
+			for row := 0; row < (r[3]-r[1]+h-1)/h; row++ {
+				addMode0ProfileRun(&staticCycles, r[1]+row*h, h, ((r[2]-r[0]+w-1)/w)*w*copies)
+			}
 		case "print":
 			entries, ok := mode0PrintOAMEntries(call, op.printKind)
 			if !ok {
+				continue
+			}
+			if packedText {
+				blocks, _ := mode0PackedTextBounds(entries, op.screenX, opts.Font.CharAdvance())
+				budget.OAMEntries += blocks * copies
+				budget.TextEntries += blocks * copies
+				profile, dynamic := mode0PackedTextProfile(entries, op.screenX, op.screenY, opts.Font.CharAdvance())
+				dynamicCycles += dynamic * copies
+				for line, cost := range profile {
+					staticCycles[line] += cost * copies
+				}
 				continue
 			}
 			budget.OAMEntries += entries * copies
@@ -230,7 +253,7 @@ func mode0ObjectBudgetFromOps(chunk *luaparser.Chunk, draw *luaparser.FunctionDe
 		keys = mode0TextAtlasKeysForDraw(draw)
 	}
 	for _, key := range keys {
-		budget.TextTiles += runtimeapi.Mode0GlyphTileCount(opts.Font, byte(key>>8))
+		budget.TextTiles += runtimeapi.Mode0GlyphTileCount(opts.Font, rune(key>>8))
 	}
 	return budget
 }
@@ -365,10 +388,14 @@ func addMode0TextLineProfile(staticCycles *[mode0OBJCoordinatePeriod]int, dynami
 		return
 	}
 	text, _ := unparenExpr(textExpr).(*luaparser.StringExpr)
-	numberHeight := 8
+	var chars []rune
+	if text != nil {
+		chars = []rune(text.Value)
+	}
+	numberHeight := 16
 	if text == nil {
 		for i := range mode0PrintNumberCharset {
-			numberHeight = max(numberHeight, 8*runtimeapi.Mode0GlyphTileCount(font, mode0PrintNumberCharset[i]))
+			numberHeight = max(numberHeight, 8*runtimeapi.Mode0GlyphTileCount(font, rune(mode0PrintNumberCharset[i])))
 		}
 	}
 	var profile [mode0OBJCoordinatePeriod]int
@@ -377,17 +404,18 @@ func addMode0TextLineProfile(staticCycles *[mode0OBJCoordinatePeriod]int, dynami
 	if left < 0 {
 		left = 0
 	}
+	advance := font.CharAdvance()
 	for index := 0; index < entries; index++ {
-		if sx+mode0TextGlyphWidth > mode0ScreenWidth && sx > left {
+		if sx+advance > mode0ScreenWidth && sx > left {
 			sx = left
 			sy += mode0TextLineHeight
 		}
 		height := numberHeight
-		if text != nil && index < len(text.Value) {
-			height = 8 * runtimeapi.Mode0GlyphTileCount(font, text.Value[index])
+		if text != nil && index < len(chars) {
+			height = 8 * runtimeapi.Mode0GlyphTileCount(font, chars[index])
 		}
 		addMode0ProfileRun(&profile, sy, height, 8)
-		sx += mode0TextGlyphWidth
+		sx += advance
 	}
 	mergeMode0LineProfile(staticCycles, dynamicCycles, yExpr, &profile)
 }

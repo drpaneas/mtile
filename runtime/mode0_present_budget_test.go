@@ -8,12 +8,14 @@ import (
 	"github.com/drpaneas/mtile/runtime/audio"
 )
 
+const warmCommitTestCycles = 22000 + mode0WindowCommitCycles + mode0DarknessCommitCycles
+
 func TestMode0CommitBudgetCountsOnlyPendingMapTransfers(t *testing.T) {
 	for seen := 0; seen < 1<<mode0LayerCount; seen++ {
 		for dirty := 0; dirty < 1<<mode0LayerCount; dirty++ {
 			c := &Context{paletteReady: true}
 			c.mode0MapSeen = uint8(seen)
-			want := uint32(22000)
+			want := uint32(warmCommitTestCycles)
 			for layer := 0; layer < mode0LayerCount; layer++ {
 				c.mode0MapDirty[layer] = dirty&(1<<layer) != 0
 				if seen&dirty&(1<<layer) != 0 {
@@ -37,7 +39,6 @@ func TestMode0CommitBudgetRetainsFullWindowForUnprovenWork(t *testing.T) {
 	cases := map[string]*Context{
 		"nil":               nil,
 		"palette-not-ready": {},
-		"dirty-palette":     {paletteReady: true, paletteDirty: true},
 	}
 	cold := &Context{paletteReady: true}
 	cold.mode0ColdCycles = 1
@@ -49,8 +50,22 @@ func TestMode0CommitBudgetRetainsFullWindowForUnprovenWork(t *testing.T) {
 	}
 }
 
+func TestMode0CommitAllowsWarmPaletteAfterFirstVBlankLine(t *testing.T) {
+	c := &Context{paletteReady: true, paletteDirty: true}
+	if mode0SheetImmutable && !presentWindowFits(161, c.mode0RequiredCommitCycles()) {
+		t.Fatal("a palette-only warm commit was deferred after line 160")
+	}
+	for layer := 0; layer < mode0LayerCount; layer++ {
+		c.mode0MapSeen |= 1 << uint(layer)
+		c.mode0MapDirty[layer] = true
+	}
+	if mode0LayerCount == 4 && presentWindowFits(161, c.mode0RequiredCommitCycles()) {
+		t.Fatal("palette with four full maps lost its complete-window guard")
+	}
+}
+
 func TestMode0CommitBudgetAddsBoundedNativeAudioIRQReserve(t *testing.T) {
-	warmIRQ := uint32(22000 + audio.NativeServiceCycleBudget)
+	warmIRQ := uint32(warmCommitTestCycles + audio.NativeServiceCycleBudget)
 	if warmIRQ >= mode0CommitReserve {
 		t.Fatal("one native audio IRQ already fills the complete VBlank window")
 	}
@@ -65,7 +80,7 @@ func TestMode0CommitBudgetAddsBoundedNativeAudioIRQReserve(t *testing.T) {
 	if got := c.mode0RequiredCommitCycles(); got != want {
 		t.Fatalf("clean native-audio reserve %d want %d", got, want)
 	}
-	warm := uint32(22000)
+	warm := uint32(warmCommitTestCycles)
 	for layer := 0; layer < mode0LayerCount; layer++ {
 		c.mode0MapSeen |= 1 << uint(layer)
 		c.mode0MapDirty[layer] = true

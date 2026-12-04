@@ -1,9 +1,13 @@
 package editor
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
-	"github.com/drpaneas/mtile/internal/assetsync"
 	"sort"
+
+	"github.com/drpaneas/mtile/internal/assetsync"
+	rt "github.com/drpaneas/mtile/runtime"
 )
 
 func (m *Model) LoadFonts() error {
@@ -12,12 +16,18 @@ func (m *Model) LoadFonts() error {
 		return err
 	}
 	fonts := make(map[string]*assetsync.Font, len(names))
+	shared := make(map[string][]byte)
 	for _, name := range names {
 		f, err := assetsync.LoadFont(m.Dir, name)
 		if err != nil {
 			return err
 		}
 		fonts[name] = f
+		if assetsync.IsSharedFont(m.Dir, name) {
+			if shared[name], err = json.Marshal(f); err != nil {
+				return err
+			}
+		}
 	}
 	selected := m.Project.Font
 	if selected == "" {
@@ -27,8 +37,14 @@ func (m *Model) LoadFonts() error {
 		return fmt.Errorf("selected font %q is missing", selected)
 	}
 	m.Fonts = fonts
+	m.savedSharedFonts = shared
 	return nil
 }
+
+func (m *Model) IsSharedFont(name string) bool {
+	return m.savedSharedFonts[name] != nil
+}
+
 func (m *Model) FontNames() []string {
 	names := append([]string(nil), assetsync.BuiltinFontNames...)
 	custom := []string{}
@@ -87,6 +103,27 @@ func (m *Model) CreateFont(name string, blank bool) error {
 	m.Project.Font = name
 	return nil
 }
+
+func (m *Model) SetFontAdvance(advance int) error {
+	f := m.ActiveFont()
+	if f == nil {
+		return fmt.Errorf("select a font first")
+	}
+	if assetsync.IsBuiltinFont(f.Name) {
+		return fmt.Errorf("choose COPY to edit the character advance")
+	}
+	if advance < 1 || advance > rt.FontAdvanceMax {
+		return fmt.Errorf("character advance must be 1..%d pixels", rt.FontAdvanceMax)
+	}
+	edited, err := assetsync.UpgradeFont(f)
+	if err != nil {
+		return err
+	}
+	edited.Advance = advance
+	m.Fonts[f.Name] = edited
+	return nil
+}
+
 func (m *Model) SetFontPixel(cp, x, y int, on bool) error {
 	f := m.ActiveFont()
 	if f == nil {
@@ -170,10 +207,27 @@ func (m *Model) validateFonts() error {
 }
 func (m *Model) saveFonts() error {
 	for name, f := range m.Fonts {
-		if !assetsync.IsBuiltinFont(name) {
-			if err := assetsync.SaveFont(m.Dir, f); err != nil {
+		if assetsync.IsBuiltinFont(name) {
+			continue
+		}
+		// Avoid overwriting another scene's edits when this scene is just
+		// saving a map, switching fonts or undoing an unsaved font edit.
+		var doc []byte
+		if m.IsSharedFont(name) {
+			var err error
+			doc, err = json.Marshal(f)
+			if err != nil {
 				return err
 			}
+			if bytes.Equal(m.savedSharedFonts[name], doc) {
+				continue
+			}
+		}
+		if err := assetsync.SaveFont(m.Dir, f); err != nil {
+			return err
+		}
+		if doc != nil {
+			m.savedSharedFonts[name] = doc
 		}
 	}
 	return nil

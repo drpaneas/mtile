@@ -769,3 +769,22 @@ func TestEditorCommandErrorsWhenNothingIsFound(t *testing.T) {
 		t.Fatal("editorCommand should fail when no editor, env var, sibling binary, or source checkout is available")
 	}
 }
+
+func TestRunEditForwardsSceneSelection(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("test editor is a POSIX shell script")
+	}
+	directory := t.TempDir()
+	editorPath := filepath.Join(directory, "editor")
+	if err := os.WriteFile(editorPath, []byte("#!/bin/sh\nprintf '%s\\n' \"$@\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := runEdit([]string{"-editor", editorPath, "-scene", "theater", "-room", "40", directory}, &out, &out); err != nil {
+		t.Fatal(err)
+	}
+	want := "-project\n" + directory + "\n-scene\ntheater\n-room\n40\n"
+	if out.String() != want {
+		t.Fatalf("editor arguments = %q, want %q", out.String(), want)
+	}
+}

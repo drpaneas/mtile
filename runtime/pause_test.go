@@ -1,8 +1,10 @@
 package runtime
 
 import (
-	"github.com/drpaneas/mtile/runtime/hw"
+	"fmt"
 	"testing"
+
+	"github.com/drpaneas/mtile/runtime/hw"
 )
 
 func pauseKeys(c *Context, keys uint16) {
@@ -122,6 +124,47 @@ func TestSaveWriteStartsIndependent150PollReminder(t *testing.T) {
 	hw.SetSRAMWriteLimitForTest(-1)
 	if c.SaveWrite("direct-v1") != SaveOK || c.saveWait != 150 {
 		t.Fatal("successful retry did not restart reminder")
+	}
+}
+
+func TestSaveReminderPreservesFiveSecondsAtConfiguredClock(t *testing.T) {
+	for _, rate := range []int{30, 60} {
+		t.Run(fmt.Sprintf("%dHz", rate), func(t *testing.T) {
+			hw.ResetForTest()
+			hw.ResetSRAMForTest(0xff)
+			c := saveContext()
+			c.SetTickRate(rate)
+			c.PauseEnableV(BoolVal(true))
+			if c.SaveWrite("clock-v1") != SaveOK {
+				t.Fatal("save write failed")
+			}
+			polls := rate * 5
+			for poll := 1; poll <= polls; poll++ {
+				keys := uint16(0)
+				if poll == 1 || poll == polls-1 {
+					keys = 8
+				}
+				pauseKeys(c, keys)
+				if c.PauseActive() {
+					c.PreparePauseMenu()
+					c.PresentPauseMenu()
+				}
+				if c.SavePending() != (poll < polls) {
+					t.Fatalf("reminder expired at incorrect poll %d/%d", poll, polls)
+				}
+				if poll == 1 && !c.PauseActive() || poll == polls-1 && c.PauseActive() {
+					t.Fatal("save reminder interfered with pause or resume")
+				}
+			}
+			if c.SaveWrite("clock-v1") != SaveOK || c.saveWait != uint16(polls) {
+				t.Fatal("successful write did not restart the complete reminder")
+			}
+			pauseKeys(c, 0)
+			hw.SetSRAMWriteLimitForTest(0)
+			if c.SaveWrite("clock-v1") != SaveIOError || c.saveWait != uint16(polls-1) {
+				t.Fatal("failed save changed the previous reminder")
+			}
+		})
 	}
 }
 

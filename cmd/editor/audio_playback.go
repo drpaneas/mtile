@@ -117,6 +117,14 @@ func (p *editorAudioPlayer) Pause() {
 	}
 }
 
+// pauseAndClearBuffer stops source reads and discards the player's queued audio.
+// The live PCM stream is non-seekable, so use Oto's buffer reset.
+func (p *editorAudioPlayer) pauseAndClearBuffer() {
+	if p != nil && p.player != nil && !p.closed.Load() {
+		p.player.Reset() //nolint:staticcheck // PauseAndStopReading retains stale samples and the live source cannot Seek.
+	}
+}
+
 func (p *editorAudioPlayer) IsPlaying() bool {
 	return p != nil && p.player != nil && !p.closed.Load() && p.player.IsPlaying()
 }

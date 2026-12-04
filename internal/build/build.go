@@ -5,6 +5,7 @@
 package build
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"math"
@@ -14,10 +15,10 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/drpaneas/mtile/internal/assetsync"
 	"github.com/drpaneas/mtile/internal/hostexec"
-	"github.com/drpaneas/mtile/internal/sourcebundle"
 	"github.com/drpaneas/mtile/internal/transpiler"
 	runtimebundle "github.com/drpaneas/mtile/runtime"
 )
@@ -87,9 +88,27 @@ type Service struct {
 	// -experimental-tilecanvas` opt-in. It is not a project renderer value
 	// or AUTO profile.
 	ExperimentalTileCanvas bool
+	// SceneProfile adds the preview-only CPU telemetry mailbox to a scene
+	// group's generated shell. Scene banks require heapless forced Mode 0
+	// without Debug, so the full preview instrumentation (Lua watches, heap
+	// counters) cannot be linked; this narrow opt-in publishes frame, update
+	// and draw cycle costs only. It is ignored by single-project builds,
+	// which use Debug for the complete preview contract.
+	SceneProfile bool
+	// ScenePreview names the single scene of a scene group to link on its own,
+	// for a fast one-scene preview cartridge. Empty, the default, builds the
+	// whole group. The named scene becomes the cartridge's only bank; every
+	// other declared scene name stays a valid scene() target that exits the
+	// preview instead of switching. Setting it implies SceneProfile, because
+	// the exit target is published through the CPU telemetry mailbox.
+	ScenePreview string
+	// PreviewRoom overrides the scene-local boot ID only in a standalone build.
+	PreviewRoom int
 	// Set only for an explicit tile-canvas opt-in, never by AUTO.
 	tileCanvasExperiment bool
 	compactMapEdits      bool
+	linkSceneBanks       bool
+	sharedSceneBG        bool
 }
 
 func (s Service) resolveEntry(project assetsync.Project) (string, error) {
@@ -140,6 +159,7 @@ type Result struct {
 	EWRAMFree     uint64
 	IWRAMUsed     uint64
 	HeapLinked    bool
+	SceneBanks    int
 	WorkDir       string
 	AudioROMBytes int
 	AudioVoices   int
@@ -162,6 +182,21 @@ type Result struct {
 	RendererText       bool
 	RendererOAMEntries int
 	RendererLineCycles int
+
+	// DisplayFrameClock reports that the linked cartridge paces one tick per
+	// display frame, so its profile cycle budget is 280,896 rather than the
+	// 561,792 cycles of the usual two-display-frame tick.
+	DisplayFrameClock bool
+
+	// SceneBGUsage describes the background plan of a full multi-scene build.
+	SceneBGUsage transpiler.SceneBGUsage
+
+	// ScenePreviewTargets reports the scene() target table of a one-scene
+	// preview cartridge. Index 0 is the previewed, linked scene; every later
+	// index is a declared scene outside the cartridge, in original manifest
+	// order, and is the positive ID the preview publishes as its exit watch.
+	// It is empty for every other build.
+	ScenePreviewTargets []string
 }
 
 func (s Service) emit(phase Phase, message string) {
@@ -224,6 +259,15 @@ func defaultRuntimeDir() (string, error) {
 }
 
 func (s Service) Build(projectDir, outputPath string) (result Result, err error) {
+	return s.BuildContext(context.Background(), projectDir, outputPath)
+}
+
+// BuildContext cancels toolchain subprocesses and does not publish a cancelled
+// build. The original Build method preserves its synchronous behavior.
+func (s Service) BuildContext(ctx context.Context, projectDir, outputPath string) (result Result, err error) {
+	if err := ctx.Err(); err != nil {
+		return Result{}, err
+	}
 	s.emit(PhaseSource, "Resolving project")
 	projectDir, err = filepath.Abs(projectDir)
 	if err != nil {
@@ -234,6 +278,19 @@ func (s Service) Build(projectDir, outputPath string) (result Result, err error)
 			err = errors.New("not a directory")
 		}
 		return Result{}, fmt.Errorf("project directory: %w", err)
+	}
+	manifest, readErr := os.ReadFile(filepath.Join(projectDir, "scenes.json"))
+	if readErr == nil {
+		if s.PreviewRoom != 0 && s.ScenePreview == "" {
+			return Result{}, fmt.Errorf("play room requires a single scene preview")
+		}
+		return s.buildScenes(ctx, projectDir, outputPath, manifest)
+	}
+	if !os.IsNotExist(readErr) {
+		return Result{}, fmt.Errorf("read scenes.json: %w", readErr)
+	}
+	if s.ScenePreview != "" {
+		return Result{}, fmt.Errorf("scene preview %q requires a scene group: %s has no scenes.json", s.ScenePreview, projectDir)
 	}
 	project, err := assetsync.LoadProject(projectDir)
 	if err != nil {
@@ -249,7 +306,7 @@ func (s Service) Build(projectDir, outputPath string) (result Result, err error)
 	if err != nil {
 		return Result{}, err
 	}
-	bundle, err := sourcebundle.ResolveWithOverlay(projectDir, entry, s.SourceOverlay)
+	bundle, err := resolveRoomSources(projectDir, entry, s.SourceOverlay, s.PreviewRoom)
 	if err != nil {
 		return Result{}, fmt.Errorf("resolve Lua sources: %w", err)
 	}
@@ -275,8 +332,11 @@ func (s Service) Build(projectDir, outputPath string) (result Result, err error)
 	if err != nil {
 		return result, fmt.Errorf("transpile %s: %w", bundle.Entry, bundle.RemapError(err))
 	}
+	if err := ctx.Err(); err != nil {
+		return result, err
+	}
 	if rendererReport.Selected == transpiler.RendererMode0 && len(rendererReport.Mode0TextKeys) > 0 {
-		runtimebundle.OverlayMode0TextSheet(assets.SheetROM, assets.SheetW, assets.SheetH, rendererReport.Mode0TextKeys)
+		runtimebundle.OverlayMode0TextSheetWithFont(assets.SheetROM, assets.SheetW, assets.SheetH, rendererReport.Mode0TextKeys, assets.CompiledFont())
 	}
 	if rendererReport.Diagnostic != "" {
 		// AUTO fallback diagnostics are successful-build metadata, but need
@@ -304,6 +364,62 @@ func (s Service) Build(projectDir, outputPath string) (result Result, err error)
 		s.emit(PhaseTranspile, "Renderer fallback: "+rendererReport.Diagnostic)
 	}
 
+	linked, err := s.linkCartridge(ctx, projectDir, outputPath, generated, nil, "", rendererReport, assets)
+	if err != nil {
+		return result, err
+	}
+	voices, profile, psgRatio := linkedAudioSummary(rendererReport, assets)
+	result = Result{
+		ROMPath: linked.ROMPath, ROMSize: linked.ROMSize,
+		EWRAMUsed: linked.EWRAMUsed, EWRAMFree: linked.EWRAMFree, IWRAMUsed: linked.IWRAMUsed,
+		HeapLinked:    rendererReport.HeapLinked,
+		PoseMemory:    linked.PoseMemory,
+		AudioROMBytes: audioROMBytes, AudioVoices: voices,
+		AudioProfile: profile, AudioPSGRatio: psgRatio,
+		Entry: bundle.Entry, SourceFiles: append([]string(nil), bundle.Files...), GlobalUsage: sourceAnalysis.Globals, GeneratedGo: generated,
+		Warnings:          rendererReport.Warnings,
+		RendererRequested: rendererReport.Requested,
+		Renderer:          rendererReport.Selected, RendererReason: rendererReport.Reason,
+		RendererProfile: rendererReport.Profile, RendererDiagnostic: rendererReport.Diagnostic,
+		RendererLayers: rendererReport.Mode0Layers, RendererObjects: rendererReport.Mode0Objects, RendererText: rendererReport.Mode0Text,
+		RendererOAMEntries: rendererReport.Mode0OAMEntries, RendererLineCycles: rendererReport.Mode0OBJLineCycles,
+		DisplayFrameClock: project.FrameClock == "display",
+	}
+	if s.tileCanvasExperiment {
+		// Report the hardware actually shown in the editor. The transpiler's
+		// public renderer report and eligibility remain unchanged.
+		result.Renderer = transpiler.RendererMode0
+		result.RendererProfile = "experimental-tilecanvas"
+		result.RendererReason = "Explicit generic tilemap and sparse OBJ canvas experiment"
+		result.RendererLayers = 4
+		result.RendererObjects = true
+	}
+	result.MapPath, result.WorkDir = linked.MapPath, linked.WorkDir
+	s.emit(PhaseComplete, "Build completed successfully")
+	return result, nil
+}
+
+func linkedAudioSummary(report transpiler.RendererReport, assets *assetsync.Assets) (voices int, profile string, psgRatio int) {
+	if report.NativeAudioLinked {
+		voices = 4
+		profile = assets.NativeAudio.Settings.Profile
+		psgRatio = assets.NativeAudio.Settings.PSGRatio
+	}
+	if report.PCMAudioLinked {
+		voices += 32
+		if profile != "" {
+			profile += "+"
+		}
+		profile += "maxmod"
+	}
+	return voices, profile, psgRatio
+}
+
+// linkCartridge stages and links one cartridge. banks and sharedCode are empty
+// for a plain single-project build; sharedCode, when nonempty, is the group's
+// coalesced scene source written as its own generated package.
+func (s Service) linkCartridge(ctx context.Context, projectDir, outputPath, generated string, banks []string,
+	sharedCode string, rendererReport transpiler.RendererReport, assets *assetsync.Assets) (result Result, err error) {
 	s.emit(PhaseWorkspace, "Creating isolated build workspace")
 	workDir, err := os.MkdirTemp("", "mtile-build-*")
 	if err != nil {
@@ -321,8 +437,26 @@ func (s Service) Build(projectDir, outputPath string) (result Result, err error)
 	if err := s.writeWorkspace(workDir, generated); err != nil {
 		return result, err
 	}
+	for i, bank := range banks {
+		directory := filepath.Join(workDir, fmt.Sprintf("bank%d", i))
+		if err := os.Mkdir(directory, 0o755); err != nil {
+			return result, err
+		}
+		if err := os.WriteFile(filepath.Join(directory, "scene.go"), []byte(bank), 0o644); err != nil {
+			return result, err
+		}
+	}
+	if sharedCode != "" {
+		directory := filepath.Join(workDir, SharedCodeDir)
+		if err := os.Mkdir(directory, 0o755); err != nil {
+			return result, fmt.Errorf("stage shared scene code: %w", err)
+		}
+		if err := os.WriteFile(filepath.Join(directory, SharedCodeFile), []byte(sharedCode), 0o644); err != nil {
+			return result, fmt.Errorf("stage shared scene code: %w", err)
+		}
+	}
 	s.emit(PhaseToolchain, "Locating TinyGo toolchain")
-	tinygoRoot, err := discoverTinyGoRoot(s.TinyGoBin)
+	tinygoRoot, err := discoverTinyGoRootContext(ctx, s.TinyGoBin)
 	if err != nil {
 		return result, err
 	}
@@ -348,7 +482,7 @@ func (s Service) Build(projectDir, outputPath string) (result Result, err error)
 	s.emit(PhaseLinkELF, "Linking analysis ELF and memory map")
 	// TinyGo splits -extldflags on spaces. The linker runs in workDir, which
 	// may include a user name with spaces, so pass its local map file name.
-	if err := s.runTinyGo(workDir, targetPath, elfPath, filepath.Base(mapPath), linkReport); err != nil {
+	if err := s.runTinyGoContext(ctx, workDir, targetPath, elfPath, filepath.Base(mapPath), linkReport); err != nil {
 		return result, fmt.Errorf("link ELF: %w", err)
 	}
 	symbols, err := ParseLinkerMap(mapPath)
@@ -367,7 +501,7 @@ func (s Service) Build(projectDir, outputPath string) (result Result, err error)
 	s.emit(PhaseMemory, fmt.Sprintf("Memory: EWRAM %d/%d bytes, %d free; IWRAM %d/%d bytes", ewramUsed, EWRAMCapacity, ewramFree, iwramUsed, IWRAMCapacity))
 	romPath := filepath.Join(workDir, "game.gba")
 	s.emit(PhaseLinkROM, "Linking GBA ROM")
-	if err := s.runTinyGo(workDir, targetPath, romPath, "", linkReport); err != nil {
+	if err := s.runTinyGoContext(ctx, workDir, targetPath, romPath, "", linkReport); err != nil {
 		return result, fmt.Errorf("link ROM: %w", err)
 	}
 	rom, err := os.ReadFile(romPath)
@@ -378,6 +512,9 @@ func (s Service) Build(projectDir, outputPath string) (result Result, err error)
 		return result, err
 	}
 	s.emit(PhaseValidate, fmt.Sprintf("Validated %d-byte GBA cartridge", len(rom)))
+	if err := ctx.Err(); err != nil {
+		return result, err
+	}
 	if outputPath == "" {
 		outputPath = filepath.Join(projectDir, "game.gba")
 	} else if outputPath, err = filepath.Abs(outputPath); err != nil {
@@ -387,51 +524,13 @@ func (s Service) Build(projectDir, outputPath string) (result Result, err error)
 		return result, fmt.Errorf("write ROM: %w", err)
 	}
 	s.emit(PhaseWrite, "Wrote "+outputPath)
-	audioVoices := 0
-	audioProfile := ""
-	audioPSGRatio := 0
-
-	if rendererReport.NativeAudioLinked {
-		audioVoices = 4
-		audioProfile = assets.NativeAudio.Settings.Profile
-		audioPSGRatio = assets.NativeAudio.Settings.PSGRatio
-	}
-	if rendererReport.PCMAudioLinked {
-		audioVoices += 32
-		if audioProfile != "" {
-			audioProfile += "+"
-		}
-		audioProfile += "maxmod"
-	}
-	result = Result{
-		ROMPath: outputPath, ROMSize: len(rom),
-		EWRAMUsed: ewramUsed, EWRAMFree: ewramFree, IWRAMUsed: iwramUsed,
-		HeapLinked:    rendererReport.HeapLinked,
-		PoseMemory:    summarizePoseMemory(assets, elfPath),
-		AudioROMBytes: audioROMBytes, AudioVoices: audioVoices,
-		AudioProfile: audioProfile, AudioPSGRatio: audioPSGRatio,
-		Entry: bundle.Entry, SourceFiles: append([]string(nil), bundle.Files...), GlobalUsage: sourceAnalysis.Globals, GeneratedGo: generated,
-		Warnings:          rendererReport.Warnings,
-		RendererRequested: rendererReport.Requested,
-		Renderer:          rendererReport.Selected, RendererReason: rendererReport.Reason,
-		RendererProfile: rendererReport.Profile, RendererDiagnostic: rendererReport.Diagnostic,
-		RendererLayers: rendererReport.Mode0Layers, RendererObjects: rendererReport.Mode0Objects, RendererText: rendererReport.Mode0Text,
-		RendererOAMEntries: rendererReport.Mode0OAMEntries, RendererLineCycles: rendererReport.Mode0OBJLineCycles,
-	}
-	if s.tileCanvasExperiment {
-		// Report the hardware actually shown in the editor. The transpiler's
-		// public renderer report and eligibility remain unchanged.
-		result.Renderer = transpiler.RendererMode0
-		result.RendererProfile = "experimental-tilecanvas"
-		result.RendererReason = "Explicit generic tilemap and sparse OBJ canvas experiment"
-		result.RendererLayers = 4
-		result.RendererObjects = true
+	result = Result{ROMPath: outputPath, ROMSize: len(rom), EWRAMUsed: ewramUsed, EWRAMFree: ewramFree, IWRAMUsed: iwramUsed}
+	if assets != nil && len(banks) == 0 {
+		result.PoseMemory = summarizePoseMemory(assets, elfPath)
 	}
 	if s.KeepWork {
-		result.MapPath = mapPath
-		result.WorkDir = workDir
+		result.MapPath, result.WorkDir = mapPath, workDir
 	}
-	s.emit(PhaseComplete, "Build completed successfully")
 	return result, nil
 }
 
@@ -442,6 +541,7 @@ func (s Service) transpilerOptions(project assetsync.Project, assets *assetsync.
 		Font:                               assets.CompiledFont(),
 		PackageName:                        "main",
 		IWRAMFunctions:                     project.IWRAMFunctions,
+		FrameClock:                         project.FrameClock,
 		Renderer:                           renderer,
 		DisableStableTableFields:           s.DisableStableTableFields,
 		DisableMonomorphicNumbers:          s.DisableMonomorphicNumbers,
@@ -462,6 +562,7 @@ func (s Service) transpilerOptions(project assetsync.Project, assets *assetsync.
 		Sheet: assets.SheetROM, Map: assets.MapROM, Flags: assets.FlagROM,
 		AnimationClips:       flattenAssetAnimations(assets),
 		AnimationFrames:      assets.AnimationFrames,
+		BGAnimClips:          assets.BGAnimClips,
 		PoseVariantBaseCount: assets.PoseVariantBaseCount,
 		PoseVariantNames:     assets.PoseVariantNames,
 		PoseNames:            assets.PoseNames,
@@ -479,6 +580,9 @@ func (s Service) transpilerOptions(project assetsync.Project, assets *assetsync.
 }
 
 func (s Service) resolveRenderer(project assetsync.Project) (transpiler.Renderer, error) {
+	if project.FrameClock == "display" && s.tileCanvasExperiment {
+		return transpiler.RendererMode4, errors.New("[DISPLAY_CLOCK_MODE4] display-frame timing requires the proven Mode 4 framebuffer; experimental tile canvas has no one-VBlank presentation proof")
+	}
 	if !s.UseProjectRenderer {
 		return s.Renderer, nil
 	}
@@ -655,7 +759,23 @@ func (s Service) writeWorkspace(workDir string, generated string) error {
 	return nil
 }
 
-func (s Service) runTinyGo(workDir, targetPath, outputPath, mapPath string, report transpiler.RendererReport) error {
+func discoverTinyGoRootContext(ctx context.Context, tinygoBin string) (string, error) {
+	cmd := exec.CommandContext(ctx, tinygoBin, "env", "TINYGOROOT")
+	hostexec.Background(cmd)
+	_, cmd.Env = ToolchainEnvironment(tinygoBin)
+	cmd.WaitDelay = 250 * time.Millisecond
+	output, err := cmd.Output()
+	if err != nil {
+		return "", fmt.Errorf("tinygo env TINYGOROOT: %w", errors.Join(err, ctx.Err()))
+	}
+	root := strings.TrimSpace(string(output))
+	if root == "" {
+		return "", errors.New("tinygo env TINYGOROOT returned an empty path")
+	}
+	return filepath.Abs(root)
+}
+
+func (s Service) runTinyGoContext(ctx context.Context, workDir, targetPath, outputPath, mapPath string, report transpiler.RendererReport) error {
 	// TinyGo defaults to -opt=z (size). These carts are far under the 32 MB
 	// ROM cap; -opt=2 keeps the per-VBlank _update/_draw/cls path in the
 	// speed-optimized LLVM pipeline instead of the size one.
@@ -667,6 +787,12 @@ func (s Service) runTinyGo(workDir, targetPath, outputPath, mapPath string, repo
 		}
 		tags += "mtile_map_edits_512"
 	}
+	if s.linkSceneBanks {
+		tags += ",mtile_scene_banks"
+		if s.sharedSceneBG {
+			tags += ",mtile_scene_bg_shared"
+		}
+	}
 	if tags != "" {
 		args = append(args, "-tags="+tags)
 	}
@@ -674,13 +800,15 @@ func (s Service) runTinyGo(workDir, targetPath, outputPath, mapPath string, repo
 		args = append(args, "-ldflags=-extldflags=-Map="+mapPath)
 	}
 	args = append(args, "-o", outputPath, ".")
-	cmd := exec.Command(s.TinyGoBin, args...)
+	cmd := exec.CommandContext(ctx, s.TinyGoBin, args...)
+	cmd.WaitDelay = 250 * time.Millisecond
 	hostexec.Background(cmd)
 	cmd.Dir = workDir
 	_, env := ToolchainEnvironment(s.TinyGoBin)
 	cmd.Env = setEnv(env, "GOWORK", "off")
 	output, err := cmd.CombinedOutput()
 	if err != nil {
+		err = errors.Join(err, ctx.Err())
 		text := strings.TrimSpace(string(output))
 		if text != "" {
 			return fmt.Errorf("%w: %s", err, text)
@@ -772,6 +900,15 @@ func mode0BuildTags(report transpiler.RendererReport) string {
 	}
 	if report.Mode0Text {
 		tags += ",mtile_mode0_text"
+	}
+	if report.Mode0ScanlineWindow {
+		tags += ",mtile_mode0_scanline_window"
+	}
+	if report.Mode0Darkness {
+		tags += ",mtile_mode0_darkness"
+	}
+	if report.Mode0BGCopy {
+		tags += ",mtile_mode0_bgcopy"
 	}
 	return tags
 }

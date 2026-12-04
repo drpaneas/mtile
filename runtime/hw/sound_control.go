@@ -67,6 +67,7 @@ const (
 // below, so one subsystem can never erase another subsystem's fields.
 var soundRegisters struct {
 	initialized bool
+	paused      bool
 	controlL    uint16
 	controlH    uint16
 	users       uint8
@@ -86,8 +87,36 @@ func initializeSoundRegisters() {
 	SetReg16(SOUNDBIAS, 0x0200)
 }
 
-func commitSoundL() { SetReg16(SOUNDCNT_L, soundRegisters.controlL) }
-func commitSoundH() { SetReg16(SOUNDCNT_H, soundRegisters.controlH) }
+func commitSoundL() {
+	value := soundRegisters.controlL
+	if soundRegisters.paused {
+		value &^= psgRouteMask
+	}
+	SetReg16(SOUNDCNT_L, value)
+}
+
+func commitSoundH() { writeSoundH(0) }
+
+func writeSoundH(action uint16) {
+	value := soundRegisters.controlH
+	if soundRegisters.paused {
+		value &^= soundARight | soundALeft | soundBRight | soundBLeft
+	}
+	SetReg16(SOUNDCNT_H, value|action)
+}
+
+// SetSoundOutputPaused disconnects both speakers without resetting PSG voices,
+// FIFOs or their timers. Keep the latest desired routes even if a short cue
+// ends during pause. The caller serializes against the audio interrupts.
+func SetSoundOutputPaused(paused bool) {
+	soundRegisters.paused = paused
+	if soundRegisters.initialized {
+		commitSoundL()
+		commitSoundH()
+	}
+}
+
+func SoundOutputPaused() bool { return soundRegisters.paused }
 
 func commitSoundMaster() {
 	value := uint16(0)
@@ -188,7 +217,7 @@ func ConfigureDirectSound(bus DirectSoundBus, route SoundRoute, level DirectSoun
 	soundRegisters.controlH = soundRegisters.controlH&^mask | value
 	// FIFO reset is a write action, not retained state. Commit it once, then
 	// restore the stable shadow so host tests match hardware readback.
-	SetReg16(SOUNDCNT_H, soundRegisters.controlH|resetBit)
+	writeSoundH(resetBit)
 	commitSoundH()
 	setSoundUser(user, route != SoundRouteNone)
 	return true
@@ -202,7 +231,7 @@ func DisableDirectSound(bus DirectSoundBus) bool {
 	}
 	initializeSoundRegisters()
 	soundRegisters.controlH &^= mask
-	SetReg16(SOUNDCNT_H, soundRegisters.controlH|resetBit)
+	writeSoundH(resetBit)
 	commitSoundH()
 	setSoundUser(user, false)
 	return true
@@ -247,6 +276,7 @@ func ManagedSoundControlSnapshot() SoundControlSnapshot {
 
 func resetManagedSoundForTest() {
 	soundRegisters.initialized = false
+	soundRegisters.paused = false
 	soundRegisters.controlL = 0
 	soundRegisters.controlH = 0
 	soundRegisters.users = 0

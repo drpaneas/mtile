@@ -272,9 +272,9 @@ func (c *Context) Time() Number {
 	return Number((uint64(c.updateTick) << 16) / uint64(rate))
 }
 
-// SetTickRate tells Time() how many update ticks are one second. The
-// generated game loop calls SetTickRate(30). A zero rate retains the
-// 60 Hz default for manually driven runtime contexts.
+// SetTickRate configures nominal ticks per second for Time and poll-based
+// services. Generated ordinary/display clocks use 30/60 respectively. A zero
+// rate retains Time's 60 Hz default for manually driven runtime contexts.
 func (c *Context) SetTickRate(rate int) {
 	if c != nil && (rate == 30 || rate == 60) {
 		c.tickRate = rate

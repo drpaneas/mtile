@@ -24,6 +24,13 @@ func (c *Context) tryMode0FullMap(slot, bg, cx, cy, x, y, w, h, flags int) bool 
 		return false
 	}
 	c.mode0MapCalls++
+	// Scene entry can defer a cold, wholly offscreen rectangle.
+	// Keep its depth slot, but do not enable the stale hardware BG.
+	if mode0SceneBanks && !c.mode0MapSigSet[slot] &&
+		(left >= w*8 || top >= h*8 || left <= -ScreenWidth || top <= -ScreenHeight) &&
+		(c.preparingMode0Scene() || hw.GetReg16(hw.DISPCNT) == 0) {
+		return true
+	}
 	c.mode0MapSeen |= 1 << uint(slot)
 	c.mode0ScrollX[slot], c.mode0ScrollY[slot] = uint16(left&511), uint16(top&255)
 	var mask byte
@@ -31,12 +38,24 @@ func (c *Context) tryMode0FullMap(slot, bg, cx, cy, x, y, w, h, flags int) bool 
 		mask = byte(flags)
 	}
 	if c.mode0MapFullCache[slot] && c.mode0MapSigSet[slot] && c.mode0MapSource[slot] == uint8(bg) &&
-		c.mode0MapCellX[slot] == cx && c.mode0MapCellY[slot] == cy &&
 		c.mode0MapCellsW[slot] == w && c.mode0MapCellsH[slot] == h && c.mode0MapLayer[slot] == mask {
-		return true
+		dx, dy := cx-c.mode0MapCellX[slot], cy-c.mode0MapCellY[slot]
+		if dx == 0 && dy == 0 {
+			c.mode0ScrollX[slot] = uint16((left + c.mode0MapTileX[slot]*8) & 511)
+			c.mode0ScrollY[slot] = uint16((top + c.mode0MapTileY[slot]*8) & 255)
+			return true
+		}
+		if mode0IncrementalMapCache && dx > -w && dx < w && dy > -h && dy < h &&
+			(w-max(dx, -dx))*(h-max(dy, -dy))*2 >= w*h {
+			c.shiftMode0FullMap(slot, bg, cx, cy, w, h, mask, dx, dy)
+			c.mode0ScrollX[slot] = uint16((left + c.mode0MapTileX[slot]*8) & 511)
+			c.mode0ScrollY[slot] = uint16((top + c.mode0MapTileY[slot]*8) & 255)
+			return true
+		}
 	}
 	screen := c.mode0Screen[slot][:]
 	hw.Fill32(screen, 0, len(screen)/4)
+	c.mode0MapTileX[slot], c.mode0MapTileY[slot] = 0, 0
 	storage, present := mapPlaneSlot(c.cart.MapPlaneMask, bg, c.cart.MapLayers)
 	streaming := mapStorageStreaming || !mapStorageFixed && c.cart.MapStreaming
 	if present && !streaming {
@@ -51,43 +70,51 @@ func (c *Context) tryMode0FullMap(slot, bg, cx, cy, x, y, w, h, flags int) bool 
 			row := (storage*mapH+cy+my)*mapW + cx
 			if end := min(right, 32); left < end {
 				entry := mode0ScreenEntry(left, my) * 2
-				mode0CopyMapSpan(screen[entry:entry+(end-left)*2], cells[row+left:row+end], flags, limit, mask)
+				c.mode0CopyBGSpan(screen[entry:entry+(end-left)*2], cells[row+left:row+end], flags, limit, mask)
 				c.hideMode0LinkedSpan(screen[entry:entry+(end-left)*2], cells[row+left:row+end])
 			}
 			if start := max(left, 32); start < right {
 				entry := mode0ScreenEntry(start, my) * 2
-				mode0CopyMapSpan(screen[entry:entry+(right-start)*2], cells[row+start:row+right], flags, limit, mask)
+				c.mode0CopyBGSpan(screen[entry:entry+(right-start)*2], cells[row+start:row+right], flags, limit, mask)
 				c.hideMode0LinkedSpan(screen[entry:entry+(right-start)*2], cells[row+start:row+right])
 			}
 		}
-	} else if present {
-		cur := c.newMapCursor(bg)
-		left, right := max(0, -cx), min(w, c.cart.MapW-cx)
-		limit := min(c.cart.SpriteN, mode0TileLimit)
-		for my := max(0, -cy); my < min(h, c.cart.MapH-cy); my++ {
-			for mx := left; mx < right; {
-				// Source chunks and destination screen blocks can have different
-				// alignments. Split at both boundaries before copying a row span.
-				x, y := cx+mx, cy+my
-				n := min(right-mx, MapChunkWidth-x%MapChunkWidth, 32-mx%32)
-				if chunk := c.mapCursorChunkSlot(&cur, x, y); chunk >= 0 {
-					start := chunk*MapChunkCells + y%MapChunkHeight*MapChunkWidth + x%MapChunkWidth
-					cells := c.cart.Map[start : start+n]
-					entry := mode0ScreenEntry(mx, my) * 2
-					dst := screen[entry : entry+n*2]
-					mode0CopyMapSpan(dst, cells, c.cart.Flags, limit, mask)
-					c.hideMode0LinkedSpan(dst, cells)
-				}
-				mx += n
-			}
-		}
+	} else if present && !(mode0SceneBanks && c.copyMode0SceneChunk(screen, storage, bg, cx, cy, w, h, mask)) {
+		// Cold scene jumps can cross several chunks. Copy only the finite
+		// rectangle and its live edits, just as for a newly revealed strip.
+		// Filling/evicting collision chunks here can consume a whole scan.
+		c.copyMode0FullMapRect(slot, bg, cx, cy, mask, 0, 0, w, h)
 	}
 	c.mode0MapFullCache[slot] = true
 	c.mode0MapCellX[slot], c.mode0MapCellY[slot] = cx, cy
-	c.mode0MapTileX[slot], c.mode0MapTileY[slot] = 0, 0
 	c.mode0MapCellsW[slot], c.mode0MapCellsH[slot] = w, h
 	c.mode0MapLayer[slot], c.mode0MapSource[slot] = mask, uint8(bg)
 	c.mode0MapSigSet[slot], c.mode0MapReady[slot], c.mode0MapDirty[slot] = true, true, true
+	return true
+}
+
+// A cold screen often starts on a chunk boundary and fits in one block.
+// Resolve its ROM rows once and use the ordinary tile and flag projection.
+// Keep this cold path out of the incremental copy routine in IWRAM.
+//
+//go:noinline
+func (c *Context) copyMode0SceneChunk(screen []byte, storage, bg, cx, cy, w, h int, mask byte) bool {
+	if len(c.mapChunkIndex) == 0 || len(c.cart.TileLinkOf) != 0 || c.mapEditBounds[bg].right != 0 ||
+		w > MapChunkWidth || h > MapChunkHeight || cx < 0 || cy < 0 ||
+		cx&(MapChunkWidth-1) != 0 || cy&(MapChunkHeight-1) != 0 ||
+		w > c.cart.MapW-cx || h > c.cart.MapH-cy ||
+		len(c.cart.Map) != MapCacheCells || len(c.cart.MapChunks) != MapCacheSlots || len(c.cart.MapEdits) != MapEditCapacity {
+		return false
+	}
+	base, ok := c.mapPoolChunkBase(storage, cx, cy)
+	if !ok {
+		return false
+	}
+	limit := min(c.cart.SpriteN, mode0TileLimit)
+	for y := 0; y < h; y++ {
+		row := y * MapChunkWidth
+		c.mode0CopyBGSpan(screen[row*2:(row+w)*2], c.mapPool[base+row:base+row+w], c.cart.Flags, limit, mask)
+	}
 	return true
 }
 

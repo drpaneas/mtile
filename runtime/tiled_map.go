@@ -212,7 +212,7 @@ func (c *Context) mapLayerAt(mapIndex, sourceBG, cellX, cellY, screenX, screenY,
 				} else {
 					id = mapData[mapRow+mx]
 				}
-				if id == 0 || int(id) >= spriteN || id >= mode0TileLimit || int(id) < len(linkOf) && linkOf[id] != 0 {
+				if id == 0 || int(id) >= spriteN || int(id) < len(linkOf) && linkOf[id] != 0 {
 					continue
 				}
 				if mask != 0 && flags[id]&mask != mask {
@@ -220,7 +220,8 @@ func (c *Context) mapLayerAt(mapIndex, sourceBG, cellX, cellY, screenX, screenY,
 				}
 				x := tileX + mx
 				entry := (((x & 32) << 5) + screenRow + (x & 31)) * 2
-				screen[entry], screen[entry+1] = byte(id), byte(id>>8)
+				word := c.mode0BGTileEntry(id)
+				screen[entry], screen[entry+1] = byte(word), byte(word>>8)
 			}
 		}
 	}

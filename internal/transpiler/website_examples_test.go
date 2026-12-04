@@ -32,6 +32,14 @@ func TestWebsiteAPIExamples(t *testing.T) {
 			opts.PoseVariantBaseCount = len(opts.PoseIndex)
 			opts.PoseVariantNames = []string{"alternate"}
 			opts.PoseIndex = append(opts.PoseIndex, opts.PoseIndex...)
+			switch entry.Name {
+			case "darkness", "windowmask", "windowspan", "bgcopy", "bganim":
+				opts = bgAnimOptions()
+				opts.BGAnimClips[0].Name = "water"
+			case "scene":
+				opts = sceneBankOptions()
+				opts.Mode0SceneIDs = map[string]int{"course": 2}
+			}
 			source := "x=112\nhealth=3\nscore=0\n" + entry.Example
 			if !strings.Contains(source, "function _draw()") {
 				source += "\nfunction _draw() cls(0) end\n"

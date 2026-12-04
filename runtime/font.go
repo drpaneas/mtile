@@ -5,7 +5,8 @@ import "unicode/utf8"
 const (
 	FontBitmapWidth  = 6
 	FontBitmapHeight = 10
-	FontCellWidth    = 6
+	FontCellWidth    = 6 // default horizontal advance
+	FontAdvanceMax   = 12
 	FontCellHeight   = 10
 )
 
@@ -15,12 +16,22 @@ var emptyFontGlyph [6]uint16
 // Font keeps 1bpp columns in ROM. ASCII lookup is constant-time; the bounded,
 // sorted Unicode extension is searched without allocations or RAM copies.
 type Font struct {
-	ASCII [95][6]uint16
-	Extra []FontGlyph
+	ASCII   [95][6]uint16
+	Extra   []FontGlyph
+	Advance int // zero retains the original six-pixel advance
 }
 type FontGlyph struct {
 	Codepoint rune
 	Columns   [6]uint16
+}
+
+// CharAdvance measures the distance between character origins. Bitmap
+// width and line height stay fixed, including for overlapping glyphs.
+func (f *Font) CharAdvance() int {
+	if f == nil || f.Advance == 0 {
+		return FontCellWidth
+	}
+	return f.Advance
 }
 
 func (f *Font) Columns(ch rune) *[6]uint16 {
@@ -53,7 +64,7 @@ func glyphColumns(ch byte) *[6]uint16 { return DefaultFont().Columns(rune(ch)) }
 // SetFont borrows trusted, immutable build data. Invalid input leaves the
 // previous font untouched. Dimensions are structural; bits above row 9 fail.
 func (c *Context) SetFont(f *Font) bool {
-	if c == nil || f == nil || len(f.Extra) > 128 {
+	if c == nil || f == nil || len(f.Extra) > 128 || f.Advance < 0 || f.Advance > FontAdvanceMax {
 		return false
 	}
 	for _, cols := range f.ASCII {

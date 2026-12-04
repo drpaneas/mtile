@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/drpaneas/mtile/internal/sourcebundle"
 	rt "github.com/drpaneas/mtile/runtime"
 )
 
@@ -21,6 +22,48 @@ func IsBuiltinFont(name string) bool {
 	return false
 }
 
+// The same manifest membership and containment rules apply to shared Lua
+// and fonts. A project with no shared directory keeps its local library.
+func sharedFontDir(dir string) string {
+	if dir == "" {
+		return ""
+	}
+	root, err := sourcebundle.SharedRoot(dir)
+	if err != nil {
+		return ""
+	}
+	path := filepath.Join(root, "fonts")
+	if st, err := os.Lstat(path); err != nil || !st.IsDir() {
+		return ""
+	}
+	return path
+}
+
+// New names are scene-local. Existing shared fonts can be edited from any
+// member scene. Never follow a shared file symlink or shadow a local error.
+func fontFile(dir, name string) (path string, shared bool) {
+	local := filepath.Join(dir, "assets", "fonts", name+".json")
+	if _, err := os.Lstat(local); !os.IsNotExist(err) {
+		return local, false
+	}
+	if root := sharedFontDir(dir); root != "" {
+		path := filepath.Join(root, name+".json")
+		if st, err := os.Lstat(path); err == nil && st.Mode().IsRegular() {
+			return path, true
+		}
+	}
+	return local, false
+}
+
+// IsSharedFont reports whether saving this name changes the group copy.
+func IsSharedFont(dir, name string) bool {
+	if IsBuiltinFont(name) || validatePaletteName(name) != nil {
+		return false
+	}
+	_, shared := fontFile(dir, name)
+	return shared
+}
+
 func LoadFont(dir, name string) (*Font, error) {
 	if name == "" {
 		name = DefaultFontName
@@ -32,7 +75,8 @@ func LoadFont(dir, name string) (*Font, error) {
 		return builtinFont(name), nil
 	}
 	var f Font
-	if err := readJSON(filepath.Join(dir, "assets", "fonts", name+".json"), &f); err != nil {
+	path, _ := fontFile(dir, name)
+	if err := readJSON(path, &f); err != nil {
 		return nil, fmt.Errorf("font %q: %w", name, err)
 	}
 	if f.Name != name {
@@ -50,35 +94,45 @@ func SaveFont(dir string, f *Font) error {
 	if IsBuiltinFont(f.Name) {
 		return fmt.Errorf("built-in fonts are read-only; create a copy first")
 	}
-	return writeJSON(filepath.Join(dir, "assets", "fonts", f.Name+".json"), f)
+	path, _ := fontFile(dir, f.Name)
+	return writeJSON(path, f)
 }
 func ListFonts(dir string) ([]string, error) {
 	names := append([]string(nil), BuiltinFontNames...)
-	entries, err := os.ReadDir(filepath.Join(dir, "assets", "fonts"))
-	if os.IsNotExist(err) {
-		return names, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	for _, e := range entries {
-		if !e.IsDir() && strings.HasSuffix(e.Name(), ".json") {
+	seen := make(map[string]bool)
+	for i, root := range []string{filepath.Join(dir, "assets", "fonts"), sharedFontDir(dir)} {
+		if root == "" {
+			continue
+		}
+		entries, err := os.ReadDir(root)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		for _, e := range entries {
+			if e.IsDir() || (i == 1 && !e.Type().IsRegular()) || !strings.HasSuffix(e.Name(), ".json") {
+				continue
+			}
 			name := strings.TrimSuffix(e.Name(), ".json")
-			if !IsBuiltinFont(name) {
+			if !seen[name] && !IsBuiltinFont(name) {
 				if _, err := LoadFont(dir, name); err != nil {
 					return nil, err
 				}
 				names = append(names, name)
+				seen[name] = true
 			}
 		}
 	}
+	sort.Strings(names[len(BuiltinFontNames):])
 	return names, nil
 }
 func CompileFont(f *Font) (*rt.Font, error) {
 	if err := ValidateFont(f); err != nil {
 		return nil, err
 	}
-	out := &rt.Font{}
+	out := &rt.Font{Advance: f.Advance}
 	for _, g := range f.Glyphs {
 		var cols [6]uint16
 		for i, v := range g.Columns {
@@ -106,7 +160,11 @@ func FontGoDeclaration(f *rt.Font) string {
 	for _, c := range f.ASCII {
 		fmt.Fprintf(&b, "{%d,%d,%d,%d,%d,%d},\n", c[0], c[1], c[2], c[3], c[4], c[5])
 	}
-	b.WriteString("},Extra:projectFontExtraROM[:]}\n")
+	b.WriteString("},Extra:projectFontExtraROM[:]")
+	if f.Advance != 0 {
+		fmt.Fprintf(&b, ",Advance:%d", f.Advance)
+	}
+	b.WriteString("}\n")
 	return b.String()
 }
 

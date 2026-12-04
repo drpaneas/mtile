@@ -25,15 +25,18 @@ type developPlaytestUpdate struct {
 }
 
 type developPlaytestWorker struct {
-	commands   <-chan developPlaytestAction
-	updates    chan<- developPlaytestUpdate
-	session    developPlaytestCheckpointSession
-	state      *developPlaytestState
-	last       developPlaytestStatus
-	lastFrame  emulator.Frame
-	savedFrame emulator.Frame
-	message    string
-	commandAck bool
+	commands <-chan developPlaytestAction
+	updates  chan<- developPlaytestUpdate
+	session  developPlaytestCheckpointSession
+	state    *developPlaytestState
+	last     developPlaytestStatus
+	// lastFrame carries the current transition of this preview, savedFrame the
+	// one belonging to the captured checkpoint.
+	lastFrame    previewFrame
+	savedFrame   previewFrame
+	sceneTargets []string
+	message      string
+	commandAck   bool
 }
 
 func (g *Game) beginDevelopPlaytest() *developPlaytestWorker {
@@ -43,6 +46,10 @@ func (g *Game) beginDevelopPlaytest() *developPlaytestWorker {
 	return &developPlaytestWorker{
 		commands: ui.commands, updates: ui.updates,
 		state: newDevelopPlaytestState(ui.recorded, nil),
+		// This cartridge's declared scene names never change while it runs, so
+		// the worker decodes exits from its own snapshot instead of reading the
+		// UI's slice from the emulator goroutine.
+		sceneTargets: append([]string(nil), g.playScenePreviewTargets...),
 	}
 }
 
@@ -66,7 +73,7 @@ func (w *developPlaytestWorker) initialize(session playSession) {
 	w.publish("", false)
 }
 
-func (w *developPlaytestWorker) command(pcm *emulator.PCMStream, frames chan emulator.Frame) bool {
+func (w *developPlaytestWorker) command(pcm *emulator.PCMStream, frames chan previewFrame) bool {
 	select {
 	case action := <-w.commands:
 		if action == developPlaytestCapture && len(w.lastFrame.RGBA) == 0 {
@@ -75,6 +82,12 @@ func (w *developPlaytestWorker) command(pcm *emulator.PCMStream, frames chan emu
 		}
 		before := w.state.status()
 		err := w.state.command(action, w.session)
+		// Only these actions actually load a checkpoint into the emulator;
+		// stopping a replay or a recording leaves the running state, and its
+		// transition, exactly where it is.
+		bootLoaded := err == nil && (action == developPlaytestReplay && !before.Replaying ||
+			action == developPlaytestToggleRecord && !before.Recording)
+		loaded := bootLoaded || err == nil && action == developPlaytestRestore
 		message := ""
 		if err != nil {
 			message = err.Error()
@@ -91,11 +104,16 @@ func (w *developPlaytestWorker) command(pcm *emulator.PCMStream, frames chan emu
 				message = "Checkpoint restored."
 			}
 		}
+		if bootLoaded {
+			// The cartridge is back at startup: no frame of this run has been
+			// produced yet, so it has no transition either.
+			w.lastFrame = previewFrame{}
+		}
 		if before.Paused != w.state.status().Paused || action == developPlaytestRestore || action == developPlaytestReplay || action == developPlaytestToggleRecord && !before.Recording {
 			pcm.Discard()
 		}
 		w.publish(message, true)
-		return err == nil && (action == developPlaytestRestore || action == developPlaytestReplay || action == developPlaytestToggleRecord && !before.Recording)
+		return loaded
 	default:
 		return false
 	}
@@ -137,7 +155,10 @@ func (g *Game) pumpDevelopPlaytest() {
 				ui.recorded = update.recorded
 			}
 			if update.status.Paused != ui.status.Paused && g.playAudio != nil {
-				if update.status.Paused {
+				g.runMu.Lock()
+				exited := g.playSceneExitTarget != ""
+				g.runMu.Unlock()
+				if update.status.Paused || exited {
 					g.playAudio.Pause()
 				} else if g.mode == modeCode {
 					g.playAudio.Play()

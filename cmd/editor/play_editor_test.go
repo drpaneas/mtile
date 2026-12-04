@@ -7,6 +7,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/drpaneas/mtile/internal/build"
 	"github.com/drpaneas/mtile/internal/emulator"
 )
 
@@ -26,6 +27,35 @@ func TestRuntimeLogsIgnoreReplacedPreviewAndRemainBounded(t *testing.T) {
 	g.acceptRuntimeLogs(2, []string{"late message after stop"})
 	if strings.Contains(strings.Join(g.runRuntimeLog, "\n"), "late message") {
 		t.Fatal("stopped preview appended a late message")
+	}
+}
+
+func TestScenePreviewExitMapsDeclaredTargetAndResetClearsLatch(t *testing.T) {
+	g := &Game{playScenePreviewTargets: []string{"course", "title", "cave"}}
+	accept := func(telemetry emulator.Telemetry) {
+		g.acceptPlayFrame(previewFrame{Frame: emulator.Frame{Telemetry: telemetry}})
+	}
+	telemetry := emulator.Telemetry{Valid: true, DebugValid: true, Watches: []emulator.Watch{{Name: build.ScenePreviewExitWatch, Raw: 1 << 16}}}
+	accept(telemetry)
+	if g.playSceneExitTarget != "title" || len(g.runRuntimeLog) != 1 || g.runRuntimeLog[0] != "SCENE EXIT → title" {
+		t.Fatalf("scene exit was not reported: target=%q log=%q", g.playSceneExitTarget, g.runRuntimeLog)
+	}
+	// Out-of-range IDs are ignored and leave the current transition latched.
+	telemetry.Watches[0].Raw = 9 << 16
+	accept(telemetry)
+	if g.playSceneExitTarget != "title" {
+		t.Fatalf("invalid scene ID changed the transition: target=%q", g.playSceneExitTarget)
+	}
+	accept(emulator.Telemetry{Valid: true})
+	if g.playSceneExitTarget != "title" {
+		t.Fatal("an incomplete mailbox cleared the scene exit")
+	}
+	// Reset clears the exit watch. With no live audio player this also
+	// proves the reset path is safe when preview audio has already stopped.
+	telemetry.Watches = nil
+	accept(telemetry)
+	if g.playSceneExitTarget != "" || g.runRuntimeLog[len(g.runRuntimeLog)-1] != "Scene preview resumed" {
+		t.Fatalf("reset did not clear scene exit state: target=%q log=%q", g.playSceneExitTarget, g.runRuntimeLog)
 	}
 }
 
@@ -92,7 +122,7 @@ func TestEmulatorFailureDrainsLastDiagnostics(t *testing.T) {
 		g := &Game{}
 		session := &failingLogSession{}
 		failures := make(chan error, 1)
-		g.runEmulator(session, emulator.NewPCMStream(100), make(chan emulator.Frame, 1), failures, make(chan struct{}), 0, nil)
+		g.runEmulator(session, emulator.NewPCMStream(100), make(chan previewFrame, 1), failures, make(chan struct{}), 0, nil)
 		if !session.closed || len(failures) != 1 || len(g.runRuntimeLog) != 1 || g.runRuntimeLog[0] != "final cartridge diagnostic" {
 			t.Fatalf("missing final diagnostic: %q", g.runRuntimeLog)
 		}
@@ -138,7 +168,7 @@ func TestStepEmulatorPausesAndForwardsLiveInput(t *testing.T) {
 	}
 	stepper := &fakePlayStepper{}
 	pcm := emulator.NewPCMStream(100)
-	frames := make(chan emulator.Frame, 1)
+	frames := make(chan previewFrame, 1)
 
 	stepped, err := g.stepEmulator(stepper, pcm, frames, g.runID, nil)
 	if err != nil || stepped || stepper.calls != 0 {

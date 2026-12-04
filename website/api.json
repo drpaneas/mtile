@@ -48,6 +48,14 @@
     "note": "Use anim for walking, flying, pickups, attacks, or other ordered pose sequences: the editor owns the frame order, FPS, and loop setting instead of Lua frame-index arithmetic. Use pspr for one static pose. Register idle in Sprite Lab → Animations before building. Without elapsed_seconds, calls use the shared game clock and identical clips stay synchronized. Switching the clip name does not restart it: anim is stateless. For an action or independent entity, store started when the action begins and supply time() - started; do not reset started every draw. Negative elapsed time selects the first frame; nonlooping clips hold their final frame. Flips use a fixed rectangle across every pose in the clip. Unknown literal names fail the build; unknown dynamic names or empty clips draw nothing. No entity or playback state is allocated."
   },
   {
+    "name": "animframe",
+    "category": "sprites",
+    "signature": "animframe(name, x, y, frame [, flip_x [, flip_y]])",
+    "summary": "Draw one explicit zero-based frame from an authored animation clip.",
+    "example": "function _draw()\n  cls(0)\n  animframe(\"idle\", 100, 60, 1)\nend",
+    "note": "Use animframe when gameplay or a deterministic scene clock already owns the frame index. FPS, loop and elapsed time never change the selection. frame is the position in the clip's saved frame list, starting at 0. A negative, fractional, out-of-range or nonnumeric frame draws nothing, as do unknown dynamic names and empty clips. Missing literal names fail the build. Name resolution, pose pixels, transparency, ordering and renderer rules match anim. A flip uses the same fixed rectangle that encloses every pose in the clip, so frames of different widths keep one mirror axis. Pass a case-sensitive literal clip name. Use anim when elapsed time should choose the frame."
+  },
+  {
     "name": "pvariant",
     "category": "sprites",
     "signature": "pvariant() / pvariant(name_or_id)",
@@ -96,6 +104,22 @@
     "note": "map() draws all authored non-empty planes, back to front. With arguments, the first is always a literal BG0–BG3 layer. Do not mix automatic and explicit forms. Source-cell offsets contribute to world positions; read the map contract before scrolling a subsection."
   },
   {
+    "name": "bgcopy",
+    "category": "maps",
+    "signature": "bgcopy(destination, source)",
+    "summary": "Change a background tile’s picture without changing the map.",
+    "example": "function _draw()\n  cls(0)\n  bgcopy(1, 2)\n  map()\nend",
+    "note": "Call from _draw with two literal tile IDs and a nonzero destination. The next successful VBlank presentation replaces the background pixels in every map cell using the destination. Each replacement is one 8×8 tile. The source always uses the authored tile, even if its own slot has a replacement. Source 0 clears the slot and a source equal to the destination restores the authored image. The last request wins and remains visible until replaced or the scene initializes. Requires forced Mode 0, the display clock, a mapped background and an immutable sheet, which rules out sset. The program may use up to 16 different destinations."
+  },
+  {
+    "name": "bganim",
+    "category": "maps",
+    "signature": "bganim(name, tick)",
+    "summary": "Animate mapped background tile slots from an authored clip and scene tick.",
+    "example": "tick = 0\nfunction _update()\n  tick = (tick + 1) % 32 -- four rows at eight ticks each\nend\nfunction _draw()\n  cls(0)\n  bganim(\"water\", tick)\n  map()\nend",
+    "note": "Call bganim from _draw in a forced Mode 0 program that supplies the display clock, a mapped background and an immutable sheet. The clip name must be a literal. tick is an explicit nonnegative whole-number scene tick. Each track maps a frame row position by position to its destination tile IDs. Source 0 clears a slot, and a source equal to its destination restores the authored tile. A looping clip uses floor((tick+phaseTicks)/ticksPerFrame) modulo its frame count. A clip with loop false or omitted holds the final row. phaseTicks defaults to 0 and must be nonnegative. An invalid tick does nothing. Copies use the same VBlank staging as bgcopy, persist until replaced or scene initialization, and share the program-wide limit of 16 distinct destinations. Drive the tick from an authored scene counter when the animation must pause or restart with gameplay."
+  },
+  {
     "name": "mget",
     "category": "maps",
     "signature": "mget(x, y) / mget(bg, x, y)",
@@ -120,6 +144,14 @@
     "note": "The camera position is subtracted from drawing coordinates. camera() resets the view. Keep world coordinates separate from screen coordinates."
   },
   {
+    "name": "scene",
+    "category": "maps",
+    "signature": "scene(name)",
+    "summary": "Request a transition to another scene in a cartridge.",
+    "example": "function _update()\n  if btnp(5) then scene(\"course\") end\nend\n\nfunction _draw()\n  cls(0)\n  map()\nend",
+    "note": "Requires a forced Mode 0 scene group with the display clock. Pass a literal name declared in scenes.json. The first request during _update is queued for the display boundary. Build + Reload starts the full group from its first scene. Play Scene Only starts the selected scene fresh and holds its last frame when it requests another scene, reporting the destination in the editor. See the renderer contract for scene asset restrictions and the conventions for resetting state and passing data between scenes."
+  },
+  {
     "name": "cls",
     "category": "drawing",
     "signature": "cls([color])",
@@ -130,10 +162,10 @@
   {
     "name": "print",
     "category": "drawing",
-    "signature": "print(text, x, y, color)",
+    "signature": "print(text, x, y [, color])\nprint(text [, color])",
     "summary": "Draw text or a number on the screen.",
-    "example": "print(\"COINS\", 8, 8, 15)\nprint(5, 56, 8, 15)",
-    "note": "This explicit four-argument form is the easiest to start with. Separate labels and numeric values to keep them eligible for hardware rendering. Text uses a 6×8 cell font; Mode 0 has additional glyph and object limits."
+    "example": "function _draw()\n  cls(DARK_BLUE)\n  print(\"PRESS START\", 16, 28, WHITE)\n  print(\"PRESS START\", 118, 102, WHITE)\nend",
+    "note": "With the default camera, x moves right and y moves down from the top-left. The color argument selects a slot in the active palette and sets the pen. When omitted, print uses the current pen. Calls without x and y start at the print cursor and advance it to the next line. print returns one number, the farthest x reached during text layout. The default font advances 6 pixels per character and 10 pixels per line. Mode 0 requires all four arguments, a compile-time color, and bounded printable text within its glyph and object limits. Non-empty text in Mode 0 uses a color slot from 1 to 255. Editable fonts can set a horizontal advance of 1–12 pixels."
   },
   {
     "name": "pset",
@@ -230,6 +262,30 @@
     "summary": "Control which sprite colors are transparent.",
     "example": "palt(0, true)",
     "note": "The default makes palette index 0 transparent in sprites and maps. Arbitrary transparent colors require Mode 4."
+  },
+  {
+    "name": "darkness",
+    "category": "drawing",
+    "signature": "darkness(level)",
+    "summary": "Darken the completed frame with the GBA brightness effect.",
+    "example": "function _draw()\n  cls(21)\n  darkness(8)\nend",
+    "note": "Call from _draw in forced Mode 0. The level is clamped to 0 through 16, with 0 leaving colors as they are and 16 turning affected regions black. The effect applies at the next successful VBlank presentation and leaves palette colors intact. A scanline window applies it only in regions with the color effects bit enabled. The last darkness call in the draw selects the effect. A draw with no effect requested uses normal brightness."
+  },
+  {
+    "name": "windowmask",
+    "category": "drawing",
+    "signature": "windowmask() / windowmask(inside, outside)",
+    "summary": "Choose which layers appear inside and outside a scanline window.",
+    "example": "function _draw()\n  cls(0)\n  windowmask(1, 0)\n  for y = 0, 159 do windowspan(y, 40, 200) end\n  map()\nend",
+    "note": "Call from _draw in forced Mode 0. Each mask is 0 through 63. Bits 0–3 select materialized backgrounds in map draw order, bit 4 selects objects and bit 5 enables color effects. Each two-argument call clears all row intervals, which windowspan can then fill. A draw with no window calls, the zero-argument form, or an out-of-range mask disables the window."
+  },
+  {
+    "name": "windowspan",
+    "category": "drawing",
+    "signature": "windowspan(y, left, right)",
+    "summary": "Set the inside interval for one screen row of a scanline window.",
+    "example": "function _draw()\n  cls(0)\n  windowmask(1, 0)\n  for y = 0, 159 do windowspan(y, y, 240) end\n  map()\nend",
+    "note": "Call from _draw after windowmask(inside, outside) in forced Mode 0. Y is a screen row from 0 through 159. Endpoints range from 0 through 255 and the right endpoint is exclusive. Equal endpoints leave the row empty, and endpoints past the visible edge still follow GBA window rules. Calls outside these ranges are ignored. Rows stage independently of the current scanout and publish at the next successful VBlank presentation."
   },
   {
     "name": "sfx",

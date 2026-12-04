@@ -44,6 +44,9 @@ type Project struct {
 	// is normalized to mode4 so projects created before this field retain their
 	// established framebuffer behavior.
 	Renderer string `json:"renderer,omitempty"`
+	// FrameClock selects the generated loop's clock. Empty/game preserves the
+	// usual two-display-frame tick; display is an opt-in one-scan teaching clock.
+	FrameClock string `json:"frameClock,omitempty"`
 	// MapEditCapacity optionally selects the sparse overlay capacity for streamed maps.
 	MapEditCapacity int `json:"mapEditCapacity,omitempty"`
 	// IWRAMFunctions optionally places named top-level Lua helpers in fast
@@ -168,17 +171,51 @@ type MapLayer struct {
 	Cells         []int         `json:"cells"`
 }
 
+// MapObjectsFile contains scene-authored data kept beside project.json.
+type MapObjectsFile struct {
+	Rooms          *MapRoomLayout              `json:"rooms,omitempty"`
+	ObjectKinds    []string                    `json:"objectKinds"`
+	ObjectPreviews map[string]MapObjectPreview `json:"objectPreviews,omitempty"`
+	Objects        []MapObject                 `json:"objects"`
+}
+
+// MapObjectPreview gives the editor a static pose for an object kind.
+// Offsets are in pixels from the spawn point. These hints never change
+// the coordinates or facing passed to the game.
+type MapObjectPreview struct {
+	Pose      string `json:"pose,omitempty"`
+	LeftPose  string `json:"leftPose,omitempty"`
+	RightPose string `json:"rightPose,omitempty"`
+	OffsetX   int    `json:"offsetX,omitempty"`
+	OffsetY   int    `json:"offsetY,omitempty"`
+}
+
+// MapObject is a typed spawn point in world pixels.
+// Facing is -1 for left, 1 for right, or 0 when the scene decides its direction.
+// Warmup is the number of elapsed updates to preload on entry.
+type MapObject struct {
+	Kind   string `json:"kind"`
+	X      int    `json:"x"`
+	Y      int    `json:"y"`
+	Facing int    `json:"facing,omitempty"`
+	Warmup int    `json:"warmup,omitempty"`
+}
+
 // Map is the native dense uint16-ID map format. Version 0 is the original
 // single-plane shape and stores Cells directly. Version 2 stores four
 // independent background planes in Layers. Readers support both shapes so
 // opening an existing project never rewrites or expands it implicitly.
 type Map struct {
-	UnknownFields UnknownFields `json:"-"`
-	Version       int           `json:"version,omitempty"`
-	Width         int           `json:"width"`
-	Height        int           `json:"height"`
-	Cells         []int         `json:"cells,omitempty"`
-	Layers        []MapLayer    `json:"layers,omitempty"`
+	UnknownFields  UnknownFields               `json:"-"`
+	Version        int                         `json:"version,omitempty"`
+	Width          int                         `json:"width"`
+	Height         int                         `json:"height"`
+	Cells          []int                       `json:"cells,omitempty"`
+	Layers         []MapLayer                  `json:"layers,omitempty"`
+	Rooms          *MapRoomLayout              `json:"rooms,omitempty"`
+	ObjectKinds    []string                    `json:"objectKinds,omitempty"`
+	ObjectPreviews map[string]MapObjectPreview `json:"objectPreviews,omitempty"`
+	Objects        []MapObject                 `json:"objects,omitempty"`
 }
 
 // Assets is the validated, flattened representation used by code generation.
@@ -218,6 +255,10 @@ type Assets struct {
 	PoseNames       []string
 	AnimationClips  []FlatAnimationClip
 	AnimationFrames []uint16
+	// BGAnimClips drive background character slots from an explicit scene
+	// tick; see bganimation.go. They compile to static bgcopy requests and
+	// add no runtime cartridge table.
+	BGAnimClips []FlatBGAnimClip
 	// TileLinks draw linked shared tiles as poses or clips; see tilelinks.go.
 	TileLinks []FlatTileLink
 }

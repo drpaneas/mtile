@@ -76,9 +76,9 @@ func (c *Context) patchMode0MapCell(layer, mapX, mapY int, id uint16) {
 	if !c.mode0MapFullCache[layer] && (screenX+8 <= c.clipX0 || screenX > c.clipX1 || screenY+8 <= c.clipY0 || screenY > c.clipY1) {
 		return
 	}
-	value := id
+	value := c.mode0BGTileEntry(id)
 	mask := c.mode0MapLayer[layer]
-	if id == 0 || int(id) >= c.cart.SpriteN || id >= mode0TileLimit || mask != 0 && c.cart.Flags[id]&mask != mask || c.tileLinkOf(id) != 0 {
+	if value == 0 || mask != 0 && c.cart.Flags[id]&mask != mask || c.tileLinkOf(id) != 0 {
 		value = 0
 	}
 	entry := mode0ScreenEntry(c.mode0MapTileX[layer]+mx, c.mode0MapTileY[layer]+my) * 2

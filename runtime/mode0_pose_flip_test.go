@@ -11,7 +11,7 @@ import (
 )
 
 func TestMode0AutomaticFlipKeepsResidentPoseAndUsesHardwareReflection(t *testing.T) {
-	calls := animationFlipCallsForTest()
+	calls := append(animationFlipCallsForTest(), animationFrameFlipCallsForTest()...)
 	calls = append(calls,
 		animationFlipCallForTest{"pspr", func(c *Context, _ int, _ Value, x, y bool, _ Value) { c.PSpr(0, 80, 64, x, y) }},
 		animationFlipCallForTest{"pspr-site", func(c *Context, _ int, _ Value, x, y bool, _ Value) { c.PSprSite(0, 0, 0, 80, 64, x, y) }},
@@ -26,7 +26,7 @@ func TestMode0AutomaticFlipKeepsResidentPoseAndUsesHardwareReflection(t *testing
 			name := c.InternStatic("idle")
 			c.BeginRenderFrame()
 			c.Cls(0)
-			call.draw(c, 0, name, false, false, NilVal())
+			call.draw(c, 0, name, false, false, IntVal(0))
 			c.PrepareRender()
 			c.PresentRender()
 			original := composeMode0Objects(t)
@@ -38,7 +38,7 @@ func TestMode0AutomaticFlipKeepsResidentPoseAndUsesHardwareReflection(t *testing
 			for flip := 1; flip <= 3; flip++ {
 				c.BeginRenderFrame()
 				c.Cls(0)
-				call.draw(c, 0, name, flip&1 != 0, flip&2 != 0, NilVal())
+				call.draw(c, 0, name, flip&1 != 0, flip&2 != 0, IntVal(0))
 				if c.mode0PsprPending[0].dirty || c.hasMode0PsprUploads() {
 					t.Fatal("changing only facing dirtied the cached pose")
 				}

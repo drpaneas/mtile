@@ -63,6 +63,16 @@ func TestFontBLegacyEditingUpgradesOnlyTheChangedCopy(t *testing.T) {
 		t.Fatal("loading upgraded the authored document")
 	}
 	original := m.ActiveFont()
+	if err := m.SetFontAdvance(13); err == nil || m.ActiveFont() != original {
+		t.Fatal("invalid advance changed legacy document")
+	}
+	if err := m.SetFontAdvance(4); err != nil {
+		t.Fatal(err)
+	}
+	if m.ActiveFont().Version != 2 || m.ActiveFont().Advance != 4 || original.Version != 1 {
+		t.Fatal("advance edit did not upgrade independently")
+	}
+	m.Fonts["legacy"] = original
 	if err := m.SetFontPixel(' ', 5, 9, true); err == nil {
 		t.Fatal("space accepted ink")
 	}

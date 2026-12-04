@@ -218,6 +218,36 @@ func (v *TileLinkFile) UnmarshalJSON(raw []byte) error {
 	return unmarshalJSONRecord(raw, (*plain)(v), &v.UnknownFields)
 }
 
+func (v BGAnimationTrack) MarshalJSON() ([]byte, error) {
+	type plain BGAnimationTrack
+	return marshalJSONRecord(plain(v), v.UnknownFields)
+}
+
+func (v *BGAnimationTrack) UnmarshalJSON(raw []byte) error {
+	type plain BGAnimationTrack
+	return unmarshalJSONRecord(raw, (*plain)(v), &v.UnknownFields)
+}
+
+func (v BGAnimationClip) MarshalJSON() ([]byte, error) {
+	type plain BGAnimationClip
+	return marshalJSONRecord(plain(v), v.UnknownFields)
+}
+
+func (v *BGAnimationClip) UnmarshalJSON(raw []byte) error {
+	type plain BGAnimationClip
+	return unmarshalJSONRecord(raw, (*plain)(v), &v.UnknownFields)
+}
+
+func (v BGAnimationFile) MarshalJSON() ([]byte, error) {
+	type plain BGAnimationFile
+	return marshalJSONRecord(plain(v), v.UnknownFields)
+}
+
+func (v *BGAnimationFile) UnmarshalJSON(raw []byte) error {
+	type plain BGAnimationFile
+	return unmarshalJSONRecord(raw, (*plain)(v), &v.UnknownFields)
+}
+
 func (v Font) MarshalJSON() ([]byte, error) {
 	type plain Font
 	return marshalJSONRecord(plain(v), v.UnknownFields)

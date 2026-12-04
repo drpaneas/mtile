@@ -87,7 +87,8 @@ func TestAnimationAllDispatchPathsUseOneStableClipReflectionArea(t *testing.T) {
 		if negative {
 			left, top, width, height, offsetX, offsetY = -8, -8, 64, 16, 48, 0
 		}
-		for _, call := range animationFlipCallsForTest() {
+		calls := append(animationFlipCallsForTest(), animationFrameFlipCallsForTest()...)
+		for _, call := range calls {
 			for frame := 0; frame < 2; frame++ {
 				for flip := 0; flip < 4; flip++ {
 					t.Run(fmt.Sprintf("negative%t/%s/frame%d/flip%d", negative, call.name, frame, flip), func(t *testing.T) {
@@ -127,10 +128,12 @@ func TestAutomaticFlipInvalidAndEmptyDrawsAreNoOps(t *testing.T) {
 		c.PSprSite(0, 0, id, 80, 64, true, true)
 		c.PSprSiteFromBase(0, 0, 4, id, 80, 64, true, true)
 	}
-	for _, call := range animationFlipCallsForTest() {
-		call.draw(c, 0, c.InternStatic("empty"), true, true, NilVal())
-		call.draw(c, -1, c.InternStatic("missing"), true, true, NilVal())
-		call.draw(nil, 0, NilVal(), true, true, NilVal())
+	for _, call := range append(animationFlipCallsForTest(), animationFrameFlipCallsForTest()...) {
+		for _, selector := range []Value{NilVal(), IntVal(0), IntVal(1), IntVal(-1), NumVal(One / 2)} {
+			call.draw(c, 0, c.InternStatic("empty"), true, true, selector)
+			call.draw(c, -1, c.InternStatic("missing"), true, true, selector)
+			call.draw(nil, 0, NilVal(), true, true, selector)
+		}
 	}
 	if !bytes.Equal(c.fbForTest()[:], want) {
 		t.Fatal("invalid or empty flipped draw changed pixels")
@@ -145,10 +148,10 @@ func TestAutomaticFlipDrawsDoNotAllocate(t *testing.T) {
 	}); allocs != 0 {
 		t.Fatalf("automatic flip drawing allocated %g times", allocs)
 	}
-	for _, call := range animationFlipCallsForTest() {
+	for _, call := range append(animationFlipCallsForTest(), animationFrameFlipCallsForTest()...) {
 		t.Run(call.name, func(t *testing.T) {
 			if allocs := testing.AllocsPerRun(100, func() {
-				call.draw(c, 0, name, true, true, NilVal())
+				call.draw(c, 0, name, true, true, IntVal(0))
 			}); allocs != 0 {
 				t.Fatalf("animation automatic flip drawing allocated %g times", allocs)
 			}

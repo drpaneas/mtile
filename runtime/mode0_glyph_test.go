@@ -8,7 +8,7 @@ func TestOverlayMode0TextSheetWritesGlyphsAndClearsUnusedCells(t *testing.T) {
 	for i := range sheet {
 		sheet[i] = 9
 	}
-	keys := []uint16{Mode0TextGlyphKey('7', 12)}
+	keys := []uint32{Mode0TextGlyphKey('7', 12)}
 	OverlayMode0TextSheet(sheet, sheetW, sheetH, keys)
 
 	want := BuildMode0GlyphTile('7', 12)
@@ -54,7 +54,7 @@ func TestOverlayMode0TextSheetWritesGlyphsAndClearsUnusedCells(t *testing.T) {
 
 func TestOverlayMode0TextSheetNoopsTinySheets(t *testing.T) {
 	sheet := []byte{1, 2, 3, 4, 5, 6, 7, 8}
-	OverlayMode0TextSheet(sheet, 8, 8, []uint16{Mode0TextGlyphKey('A', 7)})
+	OverlayMode0TextSheet(sheet, 8, 8, []uint32{Mode0TextGlyphKey('A', 7)})
 	for i, got := range sheet {
 		if got != byte(i+1) {
 			t.Fatalf("tiny sheet[%d]=%d, want unchanged", i, got)

@@ -13,10 +13,41 @@ var (
 	editorDrawScale  = 1.0
 )
 
+// editorWindow owns the live *Game. A scene switch replaces that pointer, so
+// everything outside Update must read w.Game rather than capture it.
 type editorWindow struct {
 	*Game
+	project       string
 	scale         float64
 	width, height float64
+}
+
+func (w *editorWindow) windowTitle() string {
+	title := "mtile editor - " + w.project
+	if w.Game != nil && w.sceneEditor != nil {
+		title += " / " + w.sceneEditor.Name
+	}
+	return title
+}
+
+// Update runs the editor, then performs any scene switch or membership edit it
+// requested. The exchange happens here because a Game cannot be copied: it owns
+// a mutex and goroutines that captured the old pointer.
+func (w *editorWindow) Update() error {
+	if err := w.Game.Update(); err != nil {
+		return err
+	}
+	if name := w.takeSceneRequest(); name != "" {
+		w.activateScene(name)
+	}
+	switch edit := w.takeSceneEdit(); {
+	case edit.name == "":
+	case edit.remove:
+		w.removeScene(edit.name)
+	default:
+		w.addScene(edit.name)
+	}
+	return nil
 }
 
 var (

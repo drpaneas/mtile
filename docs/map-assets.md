@@ -66,12 +66,121 @@ operations. Resizing changes every plane together. Its separate eye control chan
 not delete cells or alter runtime visibility. Every project opens with BG0
 active; number keys 1–4 select BG0–BG3 while Map Lab has focus.
 
-Room controls operate on all planes together. **+ LEFT/RIGHT** adds a
-30-tile-wide column; **+ ABOVE/BELOW** adds a 20-tile-high row. Adding at the
-left/top translates existing cells on every plane. Deletion closes gaps only
-for a horizontal/vertical room strip; a two-dimensional room grid uses Clear
-Room to preserve neighboring coordinates. These edits do not create level
-transition code. See the [illustrated room workflow](ide.md#map-rooms).
+A room spans 30 × 20 tiles. The final row or column can be smaller.
+The editor moves room artwork and objects together when adding space along
+the left or top edge. Shared backgrounds can opt out. Clearing a room
+defaults to the active background and requires confirmation. See the
+[room controls](ide.md#map-rooms).
+
+## Scene objects
+
+An optional `map-objects.json` beside the scene's `project.json` stores
+placements edited with the Map Editor's Objects tool. This example places a
+Goomba at pixel (224, 400).
+
+```json
+{
+  "objectKinds": ["goomba"],
+  "objectPreviews": {
+    "goomba": {"pose": "walk_0", "leftPose": "walk_left", "offsetY": -2}
+  },
+  "objects": [
+    {"kind": "goomba", "x": 224, "y": 400, "facing": -1}
+  ]
+}
+```
+
+Coordinates are map-relative pixels. Each placement uses a kind listed in
+`objectKinds`. Facing is `-1` for left, `1` for right, or `0` to let the
+scene choose a direction. The optional `warmup` field holds a frame count
+from 0 to 255 for scenes that initialize an object before normal spawning.
+
+The Map Editor displays a still pose with the same name as the object kind.
+Use the optional `objectPreviews` table to choose another named `pose`.
+Optional `leftPose` and `rightPose` override it for facing −1 and 1.
+`offsetX` and `offsetY` shift the picture in pixels from the placement.
+If the named pose is missing, the editor draws a marker at the placement.
+These settings affect only the preview. Lua controls the in-game artwork
+and receives the original coordinates.
+
+In scene Lua, `require("mtile_map_objects")` includes the companion file as
+data. It provides `mtile_map_object_count`, a numeric constant for each
+configured kind (such as `mtile_map_object_kind_goomba`), and the lookup
+`mtile_map_object_at(index)`. The lookup takes a 1-based index and returns
+kind ID, x, y, facing, and warmup in that order. It returns five zeros if the
+index is out of range. The scene decides what each kind does. Kind names use
+ASCII letters, digits, and underscores.
+
+Keep the companion file with the scene's source so asset reimports preserve
+its placements. An empty `objects` array keeps the configured kinds
+available in the editor.
+
+## Numbered rooms
+
+See the [room walkthrough](map-rooms.md) for a drag between screens and
+a preview of the unsaved change.
+
+A legacy map starts with screen IDs numbered from 1 across each row.
+Changing the grid size saves a `rooms` record in `map-objects.json`, even
+for a map without objects. This keeps IDs stable across insertions and
+removals. Resizing does not enable Play Room automatically.
+
+For a 60 × 40 tile map with two columns and two rows, the companion file
+could look like this.
+
+```json
+{
+  "rooms": {
+    "columns": 2,
+    "ids": [1, 2, 3, 4],
+    "nextID": 5,
+    "protectedBG": [1, 2, 3],
+    "playable": [1, 2, 3]
+  },
+  "objectKinds": ["hero"],
+  "objects": [{"kind": "hero", "x": 264, "y": 24}]
+}
+```
+
+IDs are unique positive integers through 32767. The grid includes every
+screen, even empty ones. The editor tracks the next unused number in
+`nextID`. The optional `protectedBG` list protects shared backgrounds
+from room operations. It does not lock ordinary painting. List only
+supported boot IDs in `playable` and handle the preview ID in scene Lua.
+
+With a room layout, the generated object module also supplies a preview
+ID and two ordinary Lua lookup functions. The following sketch uses
+the project's own `spawn` function.
+
+```lua
+require("mtile_map_objects")
+
+function _init()
+  local room = 1
+  if mtile_preview_room > 0 then room = mtile_preview_room end
+  local mx, my, first, last = mtile_room_at(room)
+  for n = first, last do
+    local index = mtile_room_object_index(n)
+    local kind, x, y, facing, warmup = mtile_map_object_at(index)
+    spawn(kind, x - mx*8, y - my*8, facing, warmup)
+  end
+end
+```
+
+- `mtile_preview_room` is zero in a normal build and the chosen ID in
+  Play Room. Initialize the scene on every entry. Keep preview state out
+  of durable saves.
+- `mtile_room_at(id)` gives the zero-based tile origin and inclusive
+  iteration range. An empty room returns the range `1, 0`. A missing
+  ID also returns the origin `-1, -1`.
+- `mtile_room_object_index(n)` maps a grouped iteration position back
+  to the original placement index. It returns zero for an invalid position.
+
+Each build groups placements by their pixel anchor and preserves the
+authored order within each room. Moving an anchor across a screen edge
+moves it between those ranges. The preview art offset has no effect on
+ownership. Existing calls to `mtile_map_object_at` keep their original
+indices. Game code must use the generated ranges to follow room edits.
 
 ## Build and runtime layout
 

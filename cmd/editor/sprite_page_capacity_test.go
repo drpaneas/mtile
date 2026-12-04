@@ -66,6 +66,7 @@ func newPenultimateObjectPageGame(t *testing.T) *Game {
 
 func TestTerminalObjectPageAddCapacityAndUndoRefreshLiveView(t *testing.T) {
 	g := newPenultimateObjectPageGame(t)
+	g.setSheetFitAll(true)
 	g.renderRequested = false
 	if err := g.addObjPage(); err != nil {
 		t.Fatal(err)

@@ -13,11 +13,13 @@ from urllib.parse import unquote, urlsplit
 
 ROOT = Path(__file__).resolve().parents[2]
 GUIDES = (
+    "docs/ai.md", "cmd/mtile/guides/game.md", "cmd/mtile/guides/rooms.md",
     "README.md", "CONTRIBUTING.md", "SUPPORT.md", "SECURITY.md", "CODE_OF_CONDUCT.md",
     "docs/README.md", "docs/getting-started.md", "docs/reference.md",
     "website/README.md", "docs/first-game.md", "internal/build/templates/coin-quest/README.md",
     "docs/launch-checklist.md", "docs/third-party/README.md", "docs/media/README.md",
     "examples/README.md", "scripts/release/README.md",
+    "docs/map-rooms.md", "docs/map-assets.md",
     "docs/ide.md", "docs/poses-and-animations.md", "docs/tile-links.md", "docs/render-modes.md", "scripts/release/BUNDLE-README.md",
     "docs/toolchain-042-performance.md",
     "docs/audio/captures/README.md", "docs/audio/captures/v2/README.md",

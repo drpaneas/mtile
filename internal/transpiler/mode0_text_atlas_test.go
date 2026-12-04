@@ -45,7 +45,7 @@ func TestMode0TextAtlasDeduplicatesRepeatedGlyphAndColor(t *testing.T) {
 func TestMode0TextAtlasSeparatesOneGlyphAcrossColors(t *testing.T) {
 	draw := mode0TextTestDraw(t, `function _draw() cls() print("A",0,0,12) print("A",8,0,7) end`)
 	keys := mode0TextAtlasKeysForDraw(draw)
-	want := []uint16{runtimeapi.Mode0TextGlyphKey('A', 7), runtimeapi.Mode0TextGlyphKey('A', 12)}
+	want := []uint32{runtimeapi.Mode0TextGlyphKey('A', 7), runtimeapi.Mode0TextGlyphKey('A', 12)}
 	if len(keys) != len(want) || keys[0] != want[0] || keys[1] != want[1] {
 		t.Fatalf("keys = %#v, want %#v", keys, want)
 	}
@@ -54,7 +54,7 @@ func TestMode0TextAtlasSeparatesOneGlyphAcrossColors(t *testing.T) {
 func TestMode0TextAtlasSortsKeysDeterministically(t *testing.T) {
 	draw := mode0TextTestDraw(t, `function _draw() cls() print("BA",0,0,7) print("A",0,8,3) end`)
 	keys := mode0TextAtlasKeysForDraw(draw)
-	want := []uint16{
+	want := []uint32{
 		runtimeapi.Mode0TextGlyphKey('A', 3),
 		runtimeapi.Mode0TextGlyphKey('A', 7),
 		runtimeapi.Mode0TextGlyphKey('B', 7),
@@ -86,7 +86,7 @@ func TestGeneratedMode0EmbedsAndLoadsStaticTextAtlas(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !report.Mode0Text || !strings.Contains(generated, "var mode0TextKeysROM = [1]uint16{0x4107}") ||
+	if !report.Mode0Text || !strings.Contains(generated, "var mode0TextKeysROM = [1]uint32{0x00004107}") ||
 		!strings.Contains(generated, "var mode0TextTilesROM = [16]uint32{") ||
 		!strings.Contains(generated, "ctx.LoadMode0TextAtlas(mode0TextKeysROM[:], mode0TextTilesROM[:])") {
 		t.Fatalf("generated Mode 0 source omitted the one-tile compact atlas:\n%s", generated)
@@ -116,33 +116,20 @@ func TestMode0TextAtlasAccepts127RepeatedOccurrences(t *testing.T) {
 	}
 }
 
-func TestMode0TextAtlasRejects17UniqueGlyphColorPairs(t *testing.T) {
-	_, _, err := TranspileWithReport("text-colors-17.lua", strings.ReplaceAll(mode0TextColorCalls(17), `"A"`, `"g"`), Options{
-		Renderer: RendererMode0, SheetW: 8, SheetH: 8,
-	})
-	if err == nil || !strings.Contains(err.Error(), "[M0_OBJ_BUDGET]") || !strings.Contains(err.Error(), "34 physical tiles") {
-		t.Fatalf("error = %v, want stable unique-tile capacity rejection", err)
+func TestMode0TextAtlasGrowsFor17UniqueGlyphColorPairs(t *testing.T) {
+	for _, renderer := range []Renderer{RendererMode0, RendererAuto} {
+		_, report, err := TranspileWithReport("text-colors-17.lua", strings.ReplaceAll(mode0TextColorCalls(17), `"A"`, `"g"`), Options{Renderer: renderer, SheetW: 8, SheetH: 8})
+		if err != nil || report.Selected != RendererMode0 {
+			t.Fatalf("adaptive atlas: %+v %v", report, err)
+		}
 	}
 }
 
-func TestAutoFallsBackFor17UniqueGlyphColorPairs(t *testing.T) {
-	_, report, err := TranspileWithReport("text-colors-17-auto.lua", strings.ReplaceAll(mode0TextColorCalls(17), `"A"`, `"g"`), Options{
-		Renderer: RendererAuto, SheetW: 8, SheetH: 8,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if report.Selected != RendererMode4 || report.Reason != reasonAutoMode0Ineligible ||
-		!strings.Contains(report.Diagnostic, "[M0_OBJ_BUDGET]") || !strings.Contains(report.Diagnostic, "34 physical tiles") {
-		t.Fatalf("AUTO report = %+v, want stable unique-tile fallback", report)
-	}
-}
-
-func TestMode0TextAtlasStillRejects129RepeatedOAMEntries(t *testing.T) {
+func TestMode0TextOnly129OccurrencesUsePackedSprites(t *testing.T) {
 	source := fmt.Sprintf("function _draw() cls() print(%q,0,0,7) end", strings.Repeat("A", 129))
-	_, _, err := TranspileWithReport("text-129.lua", source, Options{Renderer: RendererMode0, SheetW: 8, SheetH: 8})
-	if err == nil || !strings.Contains(err.Error(), "[M0_OBJ_BUDGET]") || !strings.Contains(err.Error(), "129 OAM entries") {
-		t.Fatalf("error = %v, want OAM occurrence rejection independent of one interned tile", err)
+	code, report, err := TranspileWithReport("text-129.lua", source, Options{Renderer: RendererMode0, SheetW: 8, SheetH: 8})
+	if err != nil || report.Mode0OAMEntries >= 127 || !strings.Contains(code, "ConfigureMode0PackedText(") {
+		t.Fatalf("text was not packed: %+v %v", report, err)
 	}
 }
 

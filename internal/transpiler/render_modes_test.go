@@ -10,8 +10,9 @@ func TestEveryBuiltinHasRendererCompatibility(t *testing.T) {
 	want := map[RendererCompatibility]int{
 		RendererIndependent:      52,
 		RendererBoth:             8,
-		RendererMode0Conditional: 12,
+		RendererMode0Conditional: 13,
 		RendererMode4Only:        7,
+		RendererMode0Only:        6,
 	}
 	counts := make(map[RendererCompatibility]int, len(want))
 	for name := range Builtins {
@@ -32,6 +33,17 @@ func TestEveryBuiltinHasRendererCompatibility(t *testing.T) {
 	for compatibility, wantCount := range want {
 		if got := counts[compatibility]; got != wantCount {
 			t.Errorf("compatibility %d has %d builtins, want %d", compatibility, got, wantCount)
+		}
+	}
+}
+
+func TestPaletteConstantRendererCompatibility(t *testing.T) {
+	if len(BuiltinColorConstants) != 16 {
+		t.Fatalf("palette constant count = %d, want 16", len(BuiltinColorConstants))
+	}
+	for name := range BuiltinColorConstants {
+		if got := BuiltinRendererCompatibility(name); got != RendererIndependent {
+			t.Errorf("%s renderer compatibility = %v, want renderer independent", name, got)
 		}
 	}
 }
@@ -89,6 +101,11 @@ func TestRenderModeDocumentationMentionsEveryBuiltin(t *testing.T) {
 	for name := range Builtins {
 		if !strings.Contains(text, "`"+name+"`") {
 			t.Errorf("docs/render-modes.md does not mention builtin %q", name)
+		}
+	}
+	for name := range BuiltinColorConstants {
+		if !strings.Contains(text, "`"+name+"`") {
+			t.Errorf("docs/render-modes.md does not mention palette constant %q", name)
 		}
 	}
 }

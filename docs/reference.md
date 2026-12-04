@@ -6,7 +6,8 @@ Command flags, project structure, and the supported Lua language. For your first
 ROM, follow the getting-started guide; for a working project, browse the
 [examples](../examples/README.md).
 
-- [Commands](#commands)
+- [Command examples](#command-examples)
+- [Commands and options](#commands)
 - [Project layout](#project-layout)
 - [Game loop](#game-loop)
 - [Input](#input)
@@ -14,6 +15,110 @@ ROM, follow the getting-started guide; for a working project, browse the
 - [Audio](#audio)
 - [Lua dialect](#lua-dialect)
 - [Built-in functions](#built-in-functions)
+
+## Command examples
+
+These examples use `./mtile` from the folder containing the executable.
+If you installed mTile on your `PATH`, use `mtile` in its place.
+Run `./mtile -h` for the command list or `./mtile edit -h` for editor options.
+
+### Create, edit and build a game
+
+Choose a new folder name. The Coin Quest starter gives you a playable
+game to open right away.
+
+```bash
+./mtile doctor
+./mtile new -template coin-quest my-game
+./mtile edit my-game
+```
+
+In **Develop**, choose **Build + Reload** to play. Save your edits and
+close the editor before continuing in the same terminal.
+
+```bash
+./mtile lint my-game
+./mtile build -o my-game/preview.gba my-game
+```
+
+`lint` reports opportunities to improve the Lua code. `build` writes
+the ROM to the path after `-o`. Omit `-o` to write `my-game/game.gba`.
+
+### Open a scene or jump to a room
+
+For an existing scene group, pass the **folder containing `scenes.json`**
+as the last argument. For example, if `my-puzzles` has a scene named
+`dungeon` and that scene has a Room 40, run
+
+```bash
+./mtile edit -scene dungeon -room 40 my-puzzles
+```
+
+This opens the Map Editor, selects Room 40 and zooms to it. Use the
+scene name from the manifest and a room ID from that scene. The ID
+stays with the room when its row or column changes.
+
+| To open… | Run… |
+| --- | --- |
+| The group's default editing scene | `./mtile edit my-puzzles` |
+| A particular scene | `./mtile edit -scene dungeon my-puzzles` |
+| The same group and room using the editor executable directly | `./mtile-editor -project my-puzzles -scene dungeon -room 40` |
+
+For a standalone game, omit `-scene`. Try this from the repository root
+to see the second screen of [Lantern Rooms](../examples/lantern-rooms/README.md).
+
+```bash
+./mtile edit -room 2 examples/lantern-rooms
+```
+
+Lantern Rooms handles entry in Lua and leaves **Play Room** disabled.
+To visit the second room in the game, choose **Develop → Build + Reload**
+and walk right through the doorway.
+
+Put options before the folder in `mtile edit`. Quote paths containing
+spaces. If the editor looks for `assets/spritesheet.json` in the current
+directory, check the project path. The direct `mtile-editor` command
+needs `-project` to open a different folder.
+
+**To play from the selected room** in a game that supports it, click
+**Play Room**. To enable it, list the ID in `rooms.playable` in
+`map-objects.json`, add `require("mtile_map_objects")` at the top of
+the Lua entry and use `mtile_preview_room` on entry when it is positive.
+The preview includes unsaved edits and
+leaves the campaign save alone. For the full game, use **Develop →
+Build + Reload**. See the [room walkthrough](map-rooms.md) and
+[room setup in Lua](map-assets.md#numbered-rooms).
+
+### Look up a Lua call or share the AI guide
+
+```bash
+./mtile ai api print
+./mtile ai guide
+./mtile ai init my-game
+```
+
+The first two commands display help. The last installs instructions
+in the game folder. See [Using mTile with an AI assistant](ai.md) for
+more examples and how to keep existing instructions.
+
+### Work with audio or an external editor
+
+From the repository root, render song 0 from the
+[Game Boy song example](../examples/audio-gb-song/README.md), then open
+`preview.wav` to listen.
+
+```bash
+./mtile render-audio -song 0 -o preview.wav examples/audio-gb-song
+```
+
+| Task | Example |
+| --- | --- |
+| [Import a module and a sound effect](audio/samples.md) with `mmutil` installed | `./mtile import-audio -project my-game theme.xm jump.wav` |
+| Configure an external editor to launch the Lua language server | `./mtile lsp my-game` |
+
+Replace the audio filenames with your own. Importing writes assets to
+the project. The language server communicates over standard input and
+output and waits for requests from the external editor.
 
 ## Commands
 
@@ -28,6 +133,9 @@ mtile build [options] project-dir
 mtile lint  [options] [project-dir|entry.lua]
 mtile import-audio -project project-dir [options] audio-file ...
 mtile edit  [options] project-dir
+mtile ai init [project-dir]
+mtile ai guide [rooms]
+mtile ai api [name]
 mtile render-audio [options] project-dir
 ```
 
@@ -89,6 +197,8 @@ normalize to CLEAN. See the [IDE guide](ide.md) for controls and architecture.
 | Flag | Default | Meaning |
 | --- | --- | --- |
 | `-editor` | auto | Editor executable |
+| `-scene` | `editorScene` or first scene | Scene name from the group's `scenes.json` |
+| `-room` | no selection requested | Select and zoom to an existing room ID in the Map Editor |
 
 `render-audio` runs the same four-channel software PSG renderer used by the
 Music Lab Play button and writes a deterministic 16-bit WAV. It is useful for

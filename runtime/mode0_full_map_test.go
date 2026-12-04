@@ -206,6 +206,24 @@ func TestMode0FiniteMapUpdateAndDrawTimeMutationSnapshots(t *testing.T) {
 	assertMode0FiniteMapsPresented(t, c, mode0FiniteMapOracle(c, calls, 0), 0)
 }
 
+func TestMode0ColdWindowKeepsStreamingCollisionCache(t *testing.T) {
+	if !mapStorageStreaming {
+		t.Skip("requires streamed map storage")
+	}
+	c := mode0FiniteMapContext(t, 15)
+	c.MsetLayer(3, 33, 33, 7)
+	c.mapGetLayer(0, 33, 33)
+	before := append([]MapChunk(nil), c.cart.MapChunks...)
+	calls := []mode0FiniteMapCall{{bg: 3, cx: 21, cy: 20, w: 31, h: 21, camX: 168, camY: 160}}
+	mode0FiniteDrawMaps(c, calls, 0)
+	for i, entry := range c.cart.MapChunks {
+		if entry != before[i] {
+			t.Fatalf("drawing a cold window evicted collision cache slot %d", i)
+		}
+	}
+	assertMode0FiniteMapsPresented(t, c, mode0FiniteMapOracle(c, calls, 0), 0)
+}
+
 func TestMode0FiniteDefaultMapExtentsAndMissingPlane(t *testing.T) {
 	c := mode0FiniteMapContext(t, 10)
 	for _, call := range []mode0FiniteMapCall{
@@ -216,6 +234,52 @@ func TestMode0FiniteDefaultMapExtentsAndMissingPlane(t *testing.T) {
 		calls := []mode0FiniteMapCall{call}
 		mode0FiniteDrawMaps(c, calls, 96)
 		assertMode0FiniteMapsPresented(t, c, mode0FiniteMapOracle(c, calls, 96), 96)
+	}
+}
+
+func TestMode0FiniteIncrementalWindowWrapEdgesAndSnapshots(t *testing.T) {
+	for _, shape := range [][2]int{{31, 21}, {64, 32}, {37, 23}} {
+		t.Run(fmt.Sprintf("%dx%d", shape[0], shape[1]), func(t *testing.T) {
+			c := mode0FiniteMapContext(t, 15)
+			shifted := false
+			for frame := 0; frame < 160; frame++ {
+				// Travel both ways through source chunks, both screen blocks,
+				// horizontal/vertical wrap, finite edges and transparent margins.
+				cx, cy := frame-5, frame/2-3
+				if frame >= 80 {
+					cx, cy = 154-frame, 76-frame/2
+				}
+				marginX, marginY := 0, 0
+				if shape[0] < 64 {
+					marginX = -8
+				}
+				if shape[1] < 32 {
+					marginY = -8
+				}
+				call := mode0FiniteMapCall{bg: 0, cx: cx, cy: cy, w: shape[0], h: shape[1],
+					camX: cx*8 + marginX, camY: cy*8 + marginY, flags: 1}
+				calls := []mode0FiniteMapCall{call}
+				if frame%13 == 0 {
+					c.MsetLayer(0, max(0, cx+2), max(0, cy+2), 4)
+					c.FsetByte(4, 1)
+				}
+				mode0FiniteDrawMaps(c, calls, 42)
+				want := mode0FiniteMapOracle(c, calls, 42)
+				if c.mode0MapTileX[0] != 0 || c.mode0MapTileY[0] != 0 {
+					shifted = true
+				}
+				if frame%17 == 0 {
+					// A post-map edit belongs to the next frame, even with a
+					// rotated shadow and an overlapping next source rectangle.
+					c.MsetLayer(0, max(0, cx+3), max(0, cy+3), 7)
+					c.FsetByte(4, 0)
+				}
+				assertMode0FiniteMapsPresented(t, c, want, 42)
+			}
+			if mode0IncrementalMapCache && !shifted {
+				t.Fatal("fixture never exercised a rotated incremental cache")
+			}
+		})
 	}
 }
 
@@ -238,6 +302,45 @@ func TestMode0FiniteStreamedMapCacheRetainsOffscreenEdits(t *testing.T) {
 		mode0FiniteDrawMaps(c, calls, 9)
 		assertMode0FiniteMapsPresented(t, c, mode0FiniteMapOracle(c, calls, 9), 9)
 	}
+}
+
+func TestMode0IncrementalStreamedStripsDoNotTouchCollisionCache(t *testing.T) {
+	requireMode0LayerCount(t, 4)
+	if !mode0IncrementalMapCache || mapStorageFixed && !mapStorageStreaming {
+		t.Skip("build omits the streamed incremental path")
+	}
+	hw.ResetForTest()
+	c := mode0MaterialFixture(t, 10, true) // Compact storage: logical BGs 1 and 3.
+	calls := []mode0FiniteMapCall{{bg: 3, cx: 1, cy: 11, w: 31, h: 21,
+		camX: 9, camY: 89, flags: 1}}
+	mode0FiniteDrawMaps(c, calls, 9)
+	assertMode0FiniteMapsPresented(t, c, mode0FiniteMapOracle(c, calls, 9), 9)
+
+	// Both incoming strips cross a world chunk boundary. The two ordinary
+	// edits must be retained; the third has no matching flag and must hide
+	// the matching ROM tile underneath it.
+	c.MsetLayer(3, 32, 14, 5)
+	c.MsetLayer(3, 10, 32, 7)
+	c.MsetLayer(3, 16, 32, 4)
+	stamp := c.mapStamp
+	calls[0].cx, calls[0].cy = 2, 12
+	calls[0].camX, calls[0].camY = 17, 97
+	mode0FiniteDrawMaps(c, calls, 9)
+	// Use a runtime index so reduced-layer builds can compile before skipping.
+	bg := 3
+	if c.mode0MapTileX[bg] != 1 || c.mode0MapTileY[bg] != 1 {
+		t.Fatal("fixture missed the incremental strips")
+	}
+	if c.mapStamp != stamp {
+		t.Fatalf("renderer changed the gameplay chunk cache stamp: %d to %d", stamp, c.mapStamp)
+	}
+	for _, item := range []struct{ x, y, id int }{{32, 14, 5}, {10, 32, 7}, {16, 32, 0}} {
+		entry := mode0ScreenEntry(item.x-2+1, item.y-12+1) * 2
+		if got := int(c.mode0Screen[bg][entry]); got != item.id {
+			t.Fatalf("streamed cell (%d,%d)=%d want %d", item.x, item.y, got, item.id)
+		}
+	}
+	assertMode0FiniteMapsPresented(t, c, mode0FiniteMapOracle(c, calls, 9), 9)
 }
 
 func TestMode0StreamedFullMapMisalignedChunkAndScreenBoundaries(t *testing.T) {

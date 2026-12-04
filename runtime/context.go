@@ -16,8 +16,9 @@ const (
 // renderState is build-tag selected so each renderer links only its own
 // graphics state.
 type Context struct {
-	font        *Font
-	poseVariant int
+	sceneBankState //nolint:unused // Carries state under mtile_scene_banks.
+	font           *Font
+	poseVariant    int
 	// tileLinkScanLayers marks logical layers whose linked objects are found
 	// by scanning visible cells (see tileLinkMutated). tileLinkSite and its
 	// window/stride are the next map draw's Mode 0 object allocation.
@@ -32,15 +33,17 @@ type Context struct {
 	palette         [256]uint16
 	paletteReady    bool
 	paletteDirty    bool
+	paletteShade    int
 	transpKey0      bool
 	drawPalIdentity bool
 
-	keys       uint16
-	prevKeys   uint16
-	hold       [ButtonCount]uint16
-	updateTick uint32
-	tickRate   int
-	frameSkips uint32
+	keys             uint16
+	prevKeys         uint16
+	hold             [ButtonCount]uint16
+	updateTick       uint32
+	tickRate         int
+	frameSkips       uint32
+	mode0DisplayPace bool
 
 	profileEnabled   bool
 	profileFrames    uint32
@@ -55,9 +58,17 @@ type Context struct {
 	lastPresentStart uint16
 	lastPresentEnd   uint16
 	mapError         MapError
-	mapROM           []uint16
-	mapStamp         uint32
-	mapEditCount     int
+	// mapROM is the bound scene's dense plane-major cells. It is empty when the
+	// scene reads through the shared chunk pool instead; mapPool is cartridge
+	// wide, while mapChunkIndex and its grid belong to the bound scene.
+	mapROM        []uint16
+	mapPool       []uint16
+	mapChunkIndex []uint16
+	mapChunkCols  int
+	mapChunkRows  int
+	mapStamp      uint32
+	mapEditCount  int
+	mapEditBounds [4]mapEditBounds
 
 	blitKind       BlitKind
 	lastBlitStart  uint16
@@ -85,7 +96,7 @@ type Context struct {
 	nativeAudio *audio.Controller
 	pcmAudio    *audio.PCMController
 	saveMemory  *SaveMemory
-	saveWait    uint8
+	saveWait    uint16
 	pause       pauseState
 }
 
@@ -101,14 +112,10 @@ type drawCursor struct {
 // Init copies image into ram when assetLensExact passes. It always clears
 // c.cart first so a failed re-init cannot leave a stale pointer.
 func (c *Context) Init(image *AssetImage, ram *AssetMemory) bool {
-	c.poseVariant = 0
-	c.tileLinkScanLayers = 0
-	c.cart = nil
+	c.resetAssetBindings()
 	c.resetRendererState()
-	c.mapROM = nil
-	c.mapStamp = 0
-	c.mapEditCount = 0
-	if !assetLensExact(image, ram) {
+	c.mapPool = nil
+	if !assetLensExact(image, ram) || !c.mapPoolIndexValid(image) {
 		return false
 	}
 	ram.SheetW, ram.SheetH = image.SheetW, image.SheetH
@@ -140,9 +147,31 @@ func (c *Context) Init(image *AssetImage, ram *AssetMemory) bool {
 			ram.MapEdits[i] = MapEdit{}
 		}
 		c.mapROM = image.Map
+		c.mapPool = image.MapPool
+		c.bindMapChunkIndex(image)
 	} else {
 		copy(ram.Map, image.Map)
 	}
+	c.borrowAssetMetadata(image, ram)
+	return true
+}
+
+func (c *Context) resetAssetBindings() {
+	c.poseVariant = 0
+	c.tileLinkScanLayers = 0
+	c.cart = nil
+	// The chunk pool is cartridge-wide ROM installed before any binding, so
+	// only the dense cells and the scene's own chunk index are released here.
+	c.mapROM = nil
+	c.mapChunkIndex = nil
+	c.mapChunkCols, c.mapChunkRows = 0, 0
+	c.mapStamp = 0
+	c.mapEditCount = 0
+	c.mapEditBounds = [4]mapEditBounds{}
+	c.PalShade(0)
+}
+
+func (c *Context) borrowAssetMetadata(image *AssetImage, ram *AssetMemory) {
 	c.mapError = MapOK
 	// Poses are read-only cart metadata: no per-cart mutation path exists for
 	// them, so ram borrows the image's backing arrays instead of copying
@@ -161,7 +190,6 @@ func (c *Context) Init(image *AssetImage, ram *AssetMemory) bool {
 	ram.ObjSheet = image.ObjSheet
 	ram.ObjSheetIndex = image.ObjSheetIndex
 	c.cart = ram
-	return true
 }
 
 // CartReady reports whether Init most recently succeeded. It is useful for a

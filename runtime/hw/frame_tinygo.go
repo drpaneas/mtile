@@ -40,10 +40,14 @@ func SetDisplayAudio(vblank, mix func()) {
 }
 
 func displayVBlank(interrupt.Interrupt) {
+	displayWindowVBlank()
 	if displayAudioVBlank != nil {
 		displayAudioVBlank()
 	}
 }
+
+// ReadDisplayFrame returns the monotonic count of visible frame boundaries.
+func ReadDisplayFrame() uint32 { return displayFrame.Get() }
 
 func displayVCount(interrupt.Interrupt) {
 	displayFrame.Set(displayFrame.Get() + 1)

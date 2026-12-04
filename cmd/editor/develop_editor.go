@@ -45,6 +45,7 @@ type developLayout struct {
 	Header     editor.Rect
 	SourceMode editor.Rect
 	Build      editor.Rect
+	SceneOnly  editor.Rect
 	Reset      editor.Rect
 	Stop       editor.Rect
 	Message    editor.Rect
@@ -147,7 +148,8 @@ func newDevelopPanelLayout(panel developPanel) developLayout {
 		Header: header, Reload: build, Reset: reset, Stop: stop,
 		Stage: stage, Bezel: bezel, Screen: screen, Inspector: telemetry,
 	}
-	return developLayout{Header: header, SourceMode: sourceMode, Build: build, Reset: reset, Stop: stop, Message: message, Code: code, Play: play}
+	sceneOnly := editor.Rect{X: stage.X + 10, Y: stage.Y + 5, W: 142, H: 20}
+	return developLayout{Header: header, SourceMode: sourceMode, Build: build, SceneOnly: sceneOnly, Reset: reset, Stop: stop, Message: message, Code: code, Play: play}
 }
 
 func (g *Game) updateDevelopMode() {
@@ -170,6 +172,8 @@ func (g *Game) updateDevelopMode() {
 			g.releaseDevelopGameInput()
 		case rectContains(layout.Build, mx, my):
 			g.startRun()
+		case g.sceneEditor != nil && g.lessonEntry == "" && g.playLessonEntry == "" && rectContains(layout.SceneOnly, mx, my):
+			g.startSceneOnly()
 		case rectContains(layout.Reset, mx, my):
 			g.runMu.Lock()
 			g.playReset = true
@@ -266,7 +270,7 @@ func (g *Game) drawDevelopHeader(screen *ebiten.Image, layout developLayout) {
 	drawDevelopWorkspaceHeader(screen, layout.Header, "DEVELOP", "CODE + LIVE CARTRIDGE", colorCode)
 	fillRect(screen, layout.Code.File, colorBackground)
 	strokeRect(screen, layout.Code.File, colorSectionBorder)
-	name := filepath.Base(g.codePath)
+	name := g.codeDocumentLabel(g.codePath)
 	if g.code.Dirty() {
 		name += "  *"
 	}
@@ -314,11 +318,18 @@ func (g *Game) drawDevelopPreview(screen *ebiten.Image, layout developLayout) {
 	}
 	if g.lessonEntry != "" || g.playLessonEntry != "" {
 		drawDevelopTactileButton(screen, developBackToGameRect(layout), "BACK TO MY GAME", false, colorCode, true)
+	} else if g.sceneEditor != nil {
+		drawDevelopButton(screen, layout.SceneOnly, "PLAY SCENE ONLY", false, colorCode)
 	} else {
 		drawDevelopSmallText(screen, label, layout.Play.Stage.X+12, layout.Play.Stage.Y+10, colorCode)
 	}
 	g.drawDevelopPreviewStatus(screen, layout)
 	g.drawGBABezel(screen, layout.Play)
+	if len(g.playScenePreviewTargets) != 0 {
+		bezel := layout.Play.Bezel
+		label := truncateTextToWidth("SCENE ONLY  ·  "+g.playScenePreviewTargets[0], bezel.W-40, developSmallFace)
+		drawDevelopSmallText(screen, label, bezel.X+20, bezel.Y+17, colorLCD)
+	}
 	if g.playLessonEntry != "" {
 		bezel := layout.Play.Bezel
 		label := truncateTextToWidth("LESSON  ·  "+filepath.Base(g.playLessonEntry), bezel.W-40, developSmallFace)
@@ -334,6 +345,7 @@ func (g *Game) developPreviewStatus() (string, color.Color) {
 	g.runMu.Lock()
 	busy, status, runError := g.runBusy, g.runStatus, g.runError
 	active, previous := g.playRunID != 0, g.playRunID != g.runID
+	sceneExit := g.playSceneExitTarget
 	g.runMu.Unlock()
 	if active && previous {
 		return "PREVIOUS BUILD", colorHighlight
@@ -346,6 +358,9 @@ func (g *Game) developPreviewStatus() (string, color.Color) {
 	}
 	if runError != "" {
 		return "FAILED", colorDanger
+	}
+	if sceneExit != "" {
+		return "SCENE EXIT → " + sceneExit, colorHighlight
 	}
 	switch status {
 	case "RUNNING ON mGBA CORE":
@@ -463,7 +478,7 @@ func (g *Game) drawDevelopTelemetry(screen *ebiten.Image, layout developLayout) 
 		return
 	}
 	stats := g.playTelemetry.Stats
-	load := float64(stats.LastFrame) / 561792.0
+	load := g.previewCPULoad(stats)
 	loadColor := developUtilizationColor(load)
 	drawDevelopText(screen, columnText(fmt.Sprintf("CPU  %.1f%%  %s cyc", load*100, formatDevelopCount(stats.LastFrame))), x, r.Y+40, loadColor)
 	if ewramUsed != 0 {
@@ -592,7 +607,7 @@ func (g *Game) drawDevelopCompactTelemetry(screen *ebiten.Image, layout developL
 		return
 	}
 	stats := g.playTelemetry.Stats
-	load := float64(stats.LastFrame) / 561792.0
+	load := g.previewCPULoad(stats)
 	loadColor := developUtilizationColor(load)
 	cell(1, 3, fmt.Sprintf("CPU  %.1f%%  %s CYC", load*100, formatDevelopCount(stats.LastFrame)), loadColor)
 	if stats.HeapError != emulator.HeapOK {
@@ -845,9 +860,14 @@ func (g *Game) drawDevelopDiagnostics(screen *ebiten.Image, layout developLayout
 		if active {
 			clr = colorText
 		}
-		if panel == int(developProblems) && g.hasDevelopProblems() {
-			clr = colorDanger
-			label += " !"
+		if panel == int(developProblems) {
+			if g.hasDevelopProblems() {
+				clr = colorDanger
+				label += " !"
+			} else if g.sceneBGWarning() {
+				clr = colorHighlight
+				label += " !"
+			}
 		}
 		if panel == int(developLint) && g.lintAdviceCount() > 0 {
 			clr = colorHighlight
@@ -950,6 +970,9 @@ func (g *Game) hasDevelopProblems() bool {
 }
 
 func (g *Game) developPanelLines(panel developPanel) []string {
+	if panel == developGenerated {
+		return strings.Split(g.developGeneratedSource(), "\n")
+	}
 	if panel == developLint {
 		return g.developLintLines()
 	}
@@ -963,7 +986,6 @@ func (g *Game) developPanelLines(panel developPanel) []string {
 	entry := g.runEntry
 	sources := append([]string(nil), g.runSourceFiles...)
 	globalUsage := cloneGlobalUsage(g.runGlobalUsage)
-	generated := g.runGeneratedGo
 	rendererRequested, rendererSelected := g.runRendererRequested, g.runRendererSelected
 	rendererReason, rendererProfile, rendererDiagnostic := g.runRendererReason, g.runRendererProfile, g.runRendererDiagnostic
 	rendererLayers, rendererObjects, rendererText := g.runRendererLayers, g.runRendererObjects, g.runRendererText
@@ -975,6 +997,9 @@ func (g *Game) developPanelLines(panel developPanel) []string {
 	switch panel {
 	case developProblems:
 		lines := g.liveAnalysisLines()
+		if g.sceneBGWarning() {
+			lines = append(lines, "WARNING  "+g.sceneBGDetail())
+		}
 		if g.codeAnalysis.Entry != "" {
 			globalUsage = g.codeAnalysis.Globals
 		}
@@ -1082,14 +1107,18 @@ func (g *Game) developPanelLines(panel developPanel) []string {
 			lines = append(lines, fmt.Sprintf("%-15s = %s", watch.Name, developWatchValue(watch)))
 		}
 		return lines
-	case developGenerated:
-		if generated == "" {
-			return []string{"Generated Go is available after a successful build."}
-		}
-		return strings.Split(generated, "\n")
 	default:
 		return nil
 	}
+}
+
+func (g *Game) developGeneratedSource() string {
+	g.runMu.Lock()
+	defer g.runMu.Unlock()
+	if g.runGeneratedGo == "" {
+		return "Generated Go is available after a successful build."
+	}
+	return g.runGeneratedGo
 }
 
 func (g *Game) openDevelopDiagnostic() {

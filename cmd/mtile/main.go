@@ -53,6 +53,8 @@ func runWithInput(args []string, stdin io.Reader, stdout, stderr io.Writer) erro
 		return runLSP(args[1:], stdin, stdout, stderr)
 	case "lint":
 		return runLint(args[1:], stdout, stderr)
+	case "ai":
+		return runAI(args[1:], stdout)
 	case "import-audio":
 		return runImportAudio(args[1:], stdout, stderr)
 	case "render-audio":
@@ -74,6 +76,7 @@ Commands:
   edit   open the Sprites, Map, Audio, Code, and Play IDE
   lsp    serve Lua completion, hover, and live diagnostics over stdio
   lint   review Lua for Effective mTile performance opportunities
+  ai     install or read the game authoring guide and look up Lua calls
   import-audio  import WAV effects and MOD/XM/S3M/IT music with Maxmod
   render-audio  render the PSG editor preview to a WAV file
 
@@ -220,6 +223,9 @@ func runBuild(args []string, out io.Writer) error {
 		return err
 	}
 	_, _ = fmt.Fprintf(out, "built %s (%d bytes, %d bytes EWRAM free)\n", result.ROMPath, result.ROMSize, result.EWRAMFree)
+	if result.SceneBanks > 0 {
+		_, _ = fmt.Fprintf(out, "linked %d independently planned scenes\n", result.SceneBanks)
+	}
 	for _, warning := range result.Warnings {
 		_, _ = fmt.Fprintln(out, "warning:", warning)
 	}
@@ -262,6 +268,8 @@ func formatInteger(value int) string {
 
 func runEdit(args []string, out, errOut io.Writer) error {
 	flags := flag.NewFlagSet("edit", flag.ContinueOnError)
+	scene := flags.String("scene", "", "editable child name when opening a scene group")
+	room := flags.Int("room", 0, "open Map Editor and zoom to this room ID")
 	editor := flags.String("editor", "", "editor executable (default: MTILE_EDITOR or sibling mtile-editor/editor)")
 	tileCanvas := flags.Bool("experimental-tilecanvas", false, "preview this project with generic tiled backgrounds and a sparse OBJ canvas")
 	tileObjects := flags.Bool("experimental-tilecanvas-objects", false, "compatibility alias for -experimental-tilecanvas")
@@ -282,6 +290,12 @@ func runEdit(args []string, out, errOut io.Writer) error {
 	command, commandArgs, workDir, err := editorCommand(*editor, dir)
 	if err != nil {
 		return err
+	}
+	if *scene != "" {
+		commandArgs = append(commandArgs, "-scene", *scene)
+	}
+	if *room != 0 {
+		commandArgs = append(commandArgs, "-room", fmt.Sprint(*room))
 	}
 	cmd := exec.Command(command, commandArgs...)
 	cmd.Dir = workDir

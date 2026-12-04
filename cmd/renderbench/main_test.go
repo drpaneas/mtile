@@ -173,9 +173,9 @@ func TestTextInternWorkloadUses32OAMEntriesAndOneStaticTile(t *testing.T) {
 		report.Mode0OAMEntries != 32 || report.Mode0OBJLineCycles != 256 {
 		t.Fatalf("renderer report = %+v, want Mode 0 text with OAM=32 line=256", report)
 	}
-	if !strings.Contains(generated, "var mode0TextKeysROM = [1]uint16") ||
+	if !strings.Contains(generated, "var mode0TextKeysROM = [1]uint32") ||
 		!strings.Contains(generated, "var mode0TextTilesROM = [16]uint32") {
-		t.Fatalf("generated workload did not intern 32 occurrences into one static glyph tile pair")
+		t.Fatalf("generated workload did not intern 32 occurrences into one static glyph tile")
 	}
 }
 

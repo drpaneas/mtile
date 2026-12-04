@@ -13,8 +13,8 @@ import (
 	"strings"
 
 	"github.com/drpaneas/mtile/internal/assetsync"
+	"github.com/drpaneas/mtile/internal/build"
 	"github.com/drpaneas/mtile/internal/lint"
-	"github.com/drpaneas/mtile/internal/sourcebundle"
 )
 
 var errLintFindings = errors.New("lint reported advice (strict mode)")
@@ -88,7 +88,7 @@ func runLint(args []string, out, errOut io.Writer) error {
 		}
 		root, entry = filepath.Dir(path), filepath.Base(path)
 	}
-	bundle, err := sourcebundle.Resolve(root, entry)
+	bundle, err := build.ResolveProjectSources(root, entry, nil)
 	if err != nil {
 		return err
 	}

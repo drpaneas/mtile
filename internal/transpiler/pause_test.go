@@ -106,9 +106,9 @@ func TestTransitions(t *testing.T){
  poll(8);if c.PauseActive()||!c.Btn(rt.ButtonStart){t.Fatal("not disabled by default")}
  g.Init(&c);if box(g.calls)!=rt.IntVal(1){t.Fatal("dynamic enable evaluated more than once")}
  poll(8);if c.PauseActive(){t.Fatal("held Start paused after enable")}
- poll(0);poll(8);if !c.PauseActive(){t.Fatal("explicit enable did not pause")};c.PreparePauseMenu();c.PresentPauseMenu()
+ poll(0);poll(8);if !c.PauseActive()||!hw.SoundOutputPaused(){t.Fatal("explicit enable did not freeze and mute")};c.PreparePauseMenu();c.PresentPauseMenu()
  g.disable(&c);poll(0);c.PresentPauseMenu();poll(8)
- if c.PauseActive()||!c.Btn(rt.ButtonStart){t.Fatal("explicit disable did not restore menu Start")}
+ if c.PauseActive()||hw.SoundOutputPaused()||!c.Btn(rt.ButtonStart){t.Fatal("explicit disable did not restore sound and menu Start")}
 }`
 	for _, generic := range []bool{false, true} {
 		for _, renderer := range []Renderer{RendererMode4, RendererMode0, RendererAuto} {

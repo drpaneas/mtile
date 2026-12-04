@@ -36,7 +36,7 @@ func (g *Game) setMapCell(x, y, id int) bool {
 }
 
 func (g *Game) updateMapMode() {
-	layout := newMapLayout(screenWidth, screenHeight)
+	layout := g.mapEditingLayout(screenWidth, screenHeight)
 	if g.mapCam.Zoom == 0 {
 		g.mapCam.Zoom = editor.MaxZoom
 	}
@@ -44,6 +44,11 @@ func (g *Game) updateMapMode() {
 	g.mapCam.Clamp(mapW, mapH, layout.Canvas)
 
 	if g.updateMapRoomToolbar(layout) {
+		// Opening or closing the palette keeps the same point in view.
+		if c := g.mapEditingLayout(screenWidth, screenHeight).Canvas; !g.mapRooms && c.W != layout.Canvas.W {
+			dx := float64(layout.Canvas.W-c.W) / (2 * g.mapCam.TileSize())
+			g.mapCam.Pan(dx, 0, c, mapW, mapH)
+		}
 		return
 	}
 	if g.mapRooms {
@@ -52,6 +57,16 @@ func (g *Game) updateMapMode() {
 		g.handleMapMouseDrag(layout)
 		g.handleMapZoom(layout)
 		g.updateMapRooms(layout)
+		return
+	}
+	if g.mapObjects {
+		g.handleMapLayerPanel(layout)
+		g.handleMapPan(layout)
+		if !g.handleObjectPalette(layout) {
+			g.handleMapMouseDrag(layout)
+			g.handleMapZoom(layout)
+		}
+		g.handleMapObjects(layout)
 		return
 	}
 	g.handleMapResizeKeys()
@@ -200,10 +215,12 @@ func (g *Game) nudgeMapSize(dScreensX, dScreensY int) {
 	if newW == w && newH == h {
 		return
 	}
+	previous := g.selectedMapRoomID()
 	if err := g.model.ResizeMap(newW, newH); err != nil {
 		g.statusMsg = err.Error()
 		return
 	}
+	g.mapRoomCol, g.mapRoomRow, g.mapRoomSelected = g.model.Map.RoomPosition(previous)
 	g.resetMapAreaInteraction()
 	// Resizing changes the level bounds, not the artist's chosen view. Keep
 	// the current readable zoom and only clamp the camera to the new bounds.
@@ -282,23 +299,31 @@ func (g *Game) placeGridSprites(x, y int) bool {
 }
 
 func (g *Game) drawMapMode(screen *ebiten.Image) {
-	layout := newMapLayout(screenWidth, screenHeight)
-	drawWorkspaceHeader(screen, layout.Header, "MAP LAB", "TILEMAPS + GAME BOY WORLDS", colorMap)
+	layout := g.mapEditingLayout(screenWidth, screenHeight)
+	subtitle := "TILEMAPS + GAME BOY WORLDS"
+	if g.mapRooms {
+		subtitle = ""
+	}
+	drawWorkspaceHeader(screen, layout.Header, "MAP LAB", subtitle, colorMap)
 	drawHardwarePanel(screen, editor.Rect{X: layout.Canvas.X - 4, Y: layout.Canvas.Y - 4, W: layout.Canvas.W + 8, H: layout.Canvas.H + 8}, colorPanel, colorMap)
 	drawHardwarePanel(screen, editor.Rect{X: layout.Strip.X - 4, Y: layout.Strip.Y - 4, W: layout.Strip.W + 8, H: layout.Strip.H + 8}, colorPanel, colorMap)
 	fillRect(screen, layout.Canvas, colorBackground)
 
-	g.drawMapTiles(screen, layout)
-	g.drawMapBounds(screen, layout)
+	canvas := mapCanvasImage(screen, layout.Canvas)
+	g.drawMapTiles(canvas, layout)
+	g.drawMapBounds(canvas, layout)
 	mx, my := editorCursorPosition()
 	tileX, tileY, ok := g.mapTargetTile(layout, mx, my)
 	if g.mapTool.isAreaTool() {
 		g.drawMapAreaSelection(screen, layout)
-	} else if !g.mapRooms {
+	} else if !g.mapRooms && !g.mapObjects {
 		g.drawMapHover(screen, layout, tileX, tileY, ok)
 	}
-	g.drawSceneBoundaries(screen, layout)
-	g.drawMapBottomStrip(screen, layout, tileX, tileY, ok)
+	g.drawSceneBoundaries(canvas, layout)
+	hoverObject := g.mapObjectAt(mx, my, layout)
+	g.drawMapObjects(screen, layout, hoverObject)
+	g.drawObjectPalette(screen, layout)
+	g.drawMapBottomStrip(screen, layout, tileX, tileY, ok, hoverObject)
 	g.drawMapLayersPanel(screen, layout)
 	g.drawMapRoomToolbar(screen, layout)
 	if g.mapRooms {
@@ -468,7 +493,7 @@ func (g *Game) mapGuideClip(layout mapLayout) (left, top, right, bottom int, ok 
 	return left, top, right, bottom, true
 }
 
-func (g *Game) drawMapBottomStrip(screen *ebiten.Image, layout mapLayout, tileX, tileY int, ok bool) {
+func (g *Game) drawMapBottomStrip(screen *ebiten.Image, layout mapLayout, tileX, tileY int, ok bool, hoverObject int) {
 	fillRect(screen, layout.Strip, colorPanel)
 	strokeRect(screen, layout.Strip, colorBorder)
 
@@ -479,8 +504,10 @@ func (g *Game) drawMapBottomStrip(screen *ebiten.Image, layout mapLayout, tileX,
 		g.drawSpriteThumb(screen, g.currentSprite, float64(layout.SelectedTile.X), float64(layout.SelectedTile.Y), float64(layout.SelectedTile.W), float64(layout.SelectedTile.H))
 	}
 	strokeRect(screen, layout.SelectedTile, colorBorder)
-	drawTactileButton(screen, layout.MoveArea, "MOVE AREA [M]", g.mapTool == mapToolMoveArea, colorMap, true)
-	drawTactileButton(screen, layout.CopyArea, "COPY AREA [C]", g.mapTool == mapToolCopyArea, colorMap, true)
+	if !g.mapRooms {
+		drawTactileButton(screen, layout.MoveArea, "MOVE AREA [M]", g.mapTool == mapToolMoveArea, colorMap, true)
+		drawTactileButton(screen, layout.CopyArea, "COPY AREA [C]", g.mapTool == mapToolCopyArea, colorMap, true)
+	}
 
 	hoverText := "tile: -,- sprite: -"
 	if ok {
@@ -490,8 +517,25 @@ func (g *Game) drawMapBottomStrip(screen *ebiten.Image, layout mapLayout, tileX,
 			hoverText += " (draws " + tileLinkLabel(link) + ")"
 		}
 	}
-	mw, mh := g.mapBounds()
-	hoverText += fmt.Sprintf("  map: %dx%d (%dx%d screens)", mw, mh, mapScreenCount(mw, gbaScreenWidthTiles), mapScreenCount(mh, gbaScreenHeightTiles))
+	if g.mapObjectDragging {
+		hoverObject = g.mapObjectSelected
+	}
+	if hoverObject >= 0 && hoverObject < len(g.model.Map.Objects) {
+		location := g.objectLocation(g.displayMapObject(hoverObject))
+		if !g.mapObjects {
+			location += "   " + hoverText
+		}
+		hoverText = location
+	} else if g.mapObjects {
+		mx, my := editorCursorPosition()
+		hoverText = "Choose an object · [ ] change kind"
+		if ghost, ok := g.objectToPlace(layout, mx, my, hoverObject); ok {
+			hoverText = g.objectLocation(ghost)
+		}
+	} else {
+		mw, mh := g.mapBounds()
+		hoverText += fmt.Sprintf("  map: %dx%d (%dx%d screens)", mw, mh, mapScreenCount(mw, gbaScreenWidthTiles), mapScreenCount(mh, gbaScreenHeightTiles))
+	}
 	selected := fmt.Sprintf("selected: %d", g.currentSprite)
 	if isEraserIndex(g.currentSprite) {
 		selected += " eraser"
@@ -499,7 +543,13 @@ func (g *Game) drawMapBottomStrip(screen *ebiten.Image, layout mapLayout, tileX,
 	drawText(screen, truncateUIText(hoverText, layout.Coordinates.W), layout.Coordinates.X, layout.Coordinates.Y-6, colorText)
 	help := fmt.Sprintf("%s  (left paint, right erase, Cmd/Ctrl+drag select, WASD pan, wheel zoom)", selected)
 	if g.mapRooms {
-		help = "Click a room to select; + adds at an edge; Cmd/Ctrl+Z undoes"
+		help = "Double-click to zoom · + adds a row or column"
+	}
+	if g.mapObjects {
+		help = "Click map to place · F changes facing"
+		if hoverObject >= 0 {
+			help = "Drag to move · right-click to remove"
+		}
 	}
 	if g.mapTool.isAreaTool() {
 		help = fmt.Sprintf("%s: drag select; Cmd/Ctrl+A whole layer; choose target BG0-BG3 (keys 1-4)", g.mapTool.areaTitle())

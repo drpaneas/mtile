@@ -49,6 +49,18 @@ func (g *Game) developMemorySections() [4][]developMemoryLine {
 	columns := [4][]developMemoryLine{}
 	left, right := &columns[0], &columns[1]
 	ram, comparison := &columns[2], &columns[3]
+	if g.showsSceneBG() {
+		*comparison = append(*comparison, memoryHeading("LIVE / BG TILE UPLOADS ON SCENE ENTRY"))
+		if uploads := g.sceneBGUploadRows(len(g.sceneMenu.names)); len(uploads) > 0 {
+			*comparison = append(*comparison, memoryNote(sceneBGUploadNote))
+			for _, row := range uploads {
+				*comparison = append(*comparison, memoryLine(row.scene+"  /  "+row.amount))
+			}
+		} else {
+			*comparison = append(*comparison, memoryNote(g.sceneBGDetail()))
+		}
+		*comparison = append(*comparison, memoryLine(""))
+	}
 	if !ready || busy && !currentPreview {
 		state := "Build + Reload to inspect cartridge memory."
 		if busy {
@@ -266,8 +278,11 @@ func (g *Game) drawDevelopMemory(screen *ebiten.Image, layout developLayout) {
 		}
 	}
 	foot := "Last built cartridge / ROM and RAM are separate budgets"
+	if g.showsSceneBG() {
+		foot = "BG plan from current edits / ROM and RAM from last build"
+	}
 	if rows > visible {
-		foot = fmt.Sprintf("Scroll for more / rows %d-%d of %d / last built cartridge", start+1, min(start+visible, rows), rows)
+		foot = fmt.Sprintf("Scroll for more / rows %d-%d of %d / %s", start+1, min(start+visible, rows), rows, foot)
 		track := editor.Rect{X: r.X + r.W - 10, Y: r.Y + 44, W: 3, H: r.H - 70}
 		fillRect(screen, track, colorBackground)
 		thumb := max(12, track.H*visible/rows)

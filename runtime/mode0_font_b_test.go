@@ -31,12 +31,13 @@ func TestFontBMode0Uses8x16ObjectAndTwoTiles(t *testing.T) {
 }
 
 func TestFontBMode0StillReservesAll32PhysicalTiles(t *testing.T) {
+	c := &Context{}
 	for id := Mode0TextTileBase; id < Mode0TextTileBase+Mode0TextTileCount; id++ {
-		if !mode0TextObjectTileReserved(id) || !mode0TextObjectWindowReserved(id, 1) {
+		if !c.mode0TextObjectTileReserved(id) || !c.mode0TextObjectWindowReserved(id, 1) {
 			t.Fatalf("physical tile %d became writable", id)
 		}
 	}
-	if mode0TextObjectTileReserved(Mode0TextTileBase-1) || mode0TextObjectTileReserved(Mode0TextTileBase+Mode0TextTileCount) {
+	if c.mode0TextObjectTileReserved(Mode0TextTileBase-1) || c.mode0TextObjectTileReserved(Mode0TextTileBase+Mode0TextTileCount) {
 		t.Fatal("reservation grew outside bank")
 	}
 }
@@ -45,7 +46,7 @@ func TestFontBMode0MixedGlyphPackingUsesCorrectShapesAndOffsets(t *testing.T) {
 	hw.ResetForTest()
 	c := newMode0TestContext(t, 8, 8, 1, 1, make([]byte, 64), []uint16{0}, make([]byte, 1))
 	loadMode0TextTestAtlas(t, c, mode0TextTestGlyph{'A', 7}, mode0TextTestGlyph{'g', 7})
-	if c.mode0TextLayout[0] != 0 || c.mode0TextLayout[1] != 0x81 {
+	if c.mode0TextLayout[0] != 0 || c.mode0TextLayout[1] != 0x8001 {
 		t.Fatalf("mixed layout=%v", c.mode0TextLayout[:2])
 	}
 	c.BeginRenderFrame()
@@ -63,7 +64,7 @@ func TestFontBMode0MixedGlyphPackingUsesCorrectShapesAndOffsets(t *testing.T) {
 	f.ASCII['A'-32][5] |= 512
 	c.SetFont(&f)
 	loadMode0TextTestAtlas(t, c, mode0TextTestGlyph{'A', 7})
-	if c.mode0TextLayout[0] != 0x80 {
+	if c.mode0TextLayout[0] != 0x8000 {
 		t.Fatal("custom tenth-row pixel was silently cropped")
 	}
 }

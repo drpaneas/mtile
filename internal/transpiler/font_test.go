@@ -15,8 +15,8 @@ func TestSelectedFontMode0PixelParity(t *testing.T) {
 		font, _ := assetsync.CompileFont(f)
 		for cp := byte(32); cp <= 126; cp++ {
 			for _, color := range []byte{1, 7, 255} {
-				key := rt.Mode0TextGlyphKey(cp, color)
-				atlas := atlasFromMode0TextKeys([]uint16{key}, font)
+				key := rt.Mode0TextGlyphKey(rune(cp), color)
+				atlas := atlasFromMode0TextKeys([]uint32{key}, font)
 				var c rt.Context
 				c.SetFont(font)
 				c.Print(string(cp), 0, 0, int(color))
@@ -46,11 +46,11 @@ func TestFontUnicodeRendererContract(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if report.Selected != RendererMode4 {
-			t.Fatal("Unicode admitted to Mode0")
+		if report.Selected != RendererMode0 {
+			t.Fatal("selected-font Unicode should remain Mode0")
 		}
 		_, _, err = TranspileWithReport("font.lua", source, Options{SheetW: 8, SheetH: 8, Font: font, Renderer: RendererMode0})
-		if err == nil || !strings.Contains(err.Error(), "M0_PRINT_SHAPE") || !strings.Contains(err.Error(), "font.lua:3:") {
+		if err != nil {
 			t.Fatalf("diagnostic=%v", err)
 		}
 	}
@@ -87,7 +87,7 @@ func TestFontRun(t *testing.T){var c rt.Context;var g Game;g.Init(&c);g.Draw(&c)
 func BenchmarkSelectedFontAtlas(b *testing.B) {
 	f, _ := assetsync.LoadFont("", "arcade")
 	font, _ := assetsync.CompileFont(f)
-	keys := []uint16{rt.Mode0TextGlyphKey('A', 7), rt.Mode0TextGlyphKey('1', 7)}
+	keys := []uint32{rt.Mode0TextGlyphKey('A', 7), rt.Mode0TextGlyphKey('1', 7)}
 	for i := 0; i < b.N; i++ {
 		atlasFromMode0TextKeys(keys, font)
 	}

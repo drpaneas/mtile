@@ -193,7 +193,9 @@ func (*AssignStmt) stmtNode() {}
 
 type LocalAssignStmt struct {
 	NodeBase
-	Names     []string
+	Names []string
+	// Const is indexed by Names and nil for declarations without <const>.
+	Const     []bool
 	Values    []Expr
 	Synthetic bool
 }

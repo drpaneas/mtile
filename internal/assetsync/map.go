@@ -1,6 +1,11 @@
 package assetsync
 
-import "fmt"
+import (
+	"errors"
+	"fmt"
+	"io/fs"
+	"path/filepath"
+)
 
 // IsLayered reports whether the map uses the versioned four-background shape.
 func (m Map) IsLayered() bool {
@@ -131,4 +136,112 @@ func NewLayeredMap(width, height int) (Map, error) {
 		m.Layers[layer] = MapLayer{ID: layer, Cells: make([]int, cellN)}
 	}
 	return m, nil
+}
+
+// MapObjectsFilename keeps scene-authored objects separate from imported tiles.
+const MapObjectsFilename = "map-objects.json"
+
+// LoadMapObjects reads a scene's optional authored spawn records.
+func LoadMapObjects(projectDir string) (MapObjectsFile, error) {
+	var data MapObjectsFile
+	err := readJSON(filepath.Join(projectDir, MapObjectsFilename), &data)
+	if errors.Is(err, fs.ErrNotExist) {
+		return data, nil
+	}
+	if err == nil {
+		err = data.validate()
+	}
+	if err != nil {
+		return MapObjectsFile{}, fmt.Errorf("read %s: %w", MapObjectsFilename, err)
+	}
+	return data, nil
+}
+
+func (m Map) validateObjectBounds() error {
+	if r := m.Rooms; r != nil {
+		cols, rows := m.RoomGrid()
+		if cols == 0 || r.Columns != cols || len(r.IDs)/cols != rows {
+			return fmt.Errorf("room layout does not match the map's %d x %d screens", cols, rows)
+		}
+	}
+	for i, object := range m.Objects {
+		if object.X/8 >= m.Width || object.Y/8 >= m.Height {
+			return fmt.Errorf("map object %d: pixel position (%d,%d) is outside the map", i+1, object.X, object.Y)
+		}
+	}
+	return nil
+}
+
+func (m Map) objectData() MapObjectsFile {
+	return MapObjectsFile{Rooms: m.Rooms, ObjectKinds: m.ObjectKinds, ObjectPreviews: m.ObjectPreviews, Objects: m.Objects}
+}
+
+// ValidateObjects checks available kinds and world-pixel coordinates.
+func (m Map) ValidateObjects() error {
+	if err := m.objectData().validate(); err != nil {
+		return err
+	}
+	return m.validateObjectBounds()
+}
+
+func (m MapObjectsFile) validate() error {
+	if m.Rooms != nil {
+		if err := m.Rooms.validate(); err != nil {
+			return err
+		}
+	}
+	if len(m.Objects) > 32767 || len(m.ObjectKinds) > 32767 {
+		return fmt.Errorf("map object or kind count exceeds the Lua number range")
+	}
+	kinds := make(map[string]bool, len(m.ObjectKinds))
+	for _, kind := range m.ObjectKinds {
+		if !validMapObjectKind(kind) {
+			return fmt.Errorf("invalid map object kind %q", kind)
+		}
+		if kinds[kind] {
+			return fmt.Errorf("duplicate map object kind %q", kind)
+		}
+		kinds[kind] = true
+	}
+	// A renamed or missing pose should not prevent loading the scene.
+	// The editor can always fall back to the spawn marker.
+	for kind, preview := range m.ObjectPreviews {
+		if !kinds[kind] {
+			return fmt.Errorf("map object preview: kind %q is not enabled", kind)
+		}
+		if preview.OffsetX < -32768 || preview.OffsetX > 32767 || preview.OffsetY < -32768 || preview.OffsetY > 32767 {
+			return fmt.Errorf("map object preview %q: pixel offsets must be -32768..32767", kind)
+		}
+	}
+	for i, object := range m.Objects {
+		if !kinds[object.Kind] {
+			return fmt.Errorf("map object %d: kind %q is not enabled", i+1, object.Kind)
+		}
+		if object.X < 0 || object.Y < 0 || object.X > 32767 || object.Y > 32767 {
+			return fmt.Errorf("map object %d: world-pixel coordinates must be 0..32767", i+1)
+		}
+		if r := m.Rooms; r != nil && (object.X/(MapRoomWidth*8) >= r.Columns || object.Y/(MapRoomHeight*8) >= len(r.IDs)/r.Columns) {
+			return fmt.Errorf("map object %d: pixel position (%d,%d) is outside the room layout", i+1, object.X, object.Y)
+		}
+		if object.Facing < -1 || object.Facing > 1 {
+			return fmt.Errorf("map object %d: facing must be -1, 0, or 1", i+1)
+		}
+		if object.Warmup < 0 || object.Warmup > 255 {
+			return fmt.Errorf("map object %d: warmup must be 0..255", i+1)
+		}
+	}
+	return nil
+}
+
+func validMapObjectKind(kind string) bool {
+	if kind == "" {
+		return false
+	}
+	for _, c := range kind {
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' {
+			continue
+		}
+		return false
+	}
+	return true
 }

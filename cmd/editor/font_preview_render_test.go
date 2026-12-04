@@ -13,6 +13,38 @@ import (
 	"github.com/hajimehoshi/ebiten/v2"
 )
 
+func TestFontPreviewKeepsFullGlyphAtCustomAdvances(t *testing.T) {
+	preserveDisplayState(t)
+	g := newTestGame(t, 8, 8, 1, 1)
+	defer g.closeNativePerformance()
+	g.Layout(1024, 768)
+	g.openFontEditor()
+	if err := g.model.CreateFont("spacing", true); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.model.SetFontPixel('A', 5, 9, true); err != nil {
+		t.Fatal(err)
+	}
+	g.fontEditor.preview = "AA"
+	l := newFontEditorLayout()
+	for _, advance := range []int{1, 4, 12} {
+		if err := g.model.SetFontAdvance(advance); err != nil {
+			t.Fatal(err)
+		}
+		target := ebiten.NewImage(1024, 768)
+		img := image.NewRGBA(target.Bounds())
+		onRenderBenchmarkFrame(func() { g.requestRender(); g.drawAtScale(target, 1); target.ReadPixels(img.Pix) })
+		target.Deallocate()
+		for i := range 2 {
+			x := l.Preview.X + 12 + 2*(5+i*advance)
+			y := l.Preview.Y + 12 + 2*9
+			if img.RGBAAt(x, y) != colorLCD {
+				t.Fatalf("advance %d lost the last pixel of letter %d", advance, i)
+			}
+		}
+	}
+}
+
 func TestFontPreviewVisibleAndClippedAtDisplayScale(t *testing.T) {
 	preserveDisplayState(t)
 	g := newTestGame(t, 8, 8, 1, 1)

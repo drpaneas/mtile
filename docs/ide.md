@@ -83,26 +83,67 @@ room grid and, while selected, the room coordinates.
 See [map storage and migration](map-assets.md) and [Lua drawing order](graphics-model.md#map-contract)
 when connecting authored layers to your game.
 
+### Place scene objects
+
+In a scene with configured object kinds, open **Map Editor** and choose
+**OBJECTS [O]**. Choose a thumbnail on the right, scrolling for more
+kinds. Move the pointer onto the map. The translucent picture shows where
+the object will appear. Click to place, or drag an existing picture or
+marker. Check the room ID and pixel coordinates in the bottom strip.
+Playable rooms use an 8-pixel grid. Other rooms use 16 pixels. Drags
+preserve the original anchor's offset from the grid. Press `[` or `]` to
+change kinds and `F` to cycle facing.
+Right-click an object or select it and press Delete to remove it.
+Ctrl/Cmd+Z undoes a committed edit. Ctrl/Cmd+S saves the placements.
+
+The eye beside **OBJECTS [O]** shows or hides all object previews, including
+in **Rooms**. It leaves BG0–BG3 and the saved map unchanged. Hiding cancels
+any drag and exits object editing. Press **O** to show and edit objects
+again. Hover over one to read its kind, position in map pixels and facing.
+**DEFAULT** means the scene chooses the direction. Hidden objects are
+included in the Clear Room count and are kept unless you choose to delete them.
+
+The scene's [object file](map-assets.md#scene-objects) stores these placements.
+Use **Build + Reload** in Develop to play the edited scene.
+
 ## Map rooms
+
+![Map Lab showing the background-layers example, a selected room, BG0–BG3 controls, and room addition buttons.](media/editor/map-rooms.png)
+
+Follow the [room walkthrough](map-rooms.md) to move a moth
+between screens and play the result without saving.
 
 Try [Lantern Rooms](../examples/lantern-rooms/README.md) for a complete
 two-room program that selects a room and places the keeper at its entrance.
 The controls below edit the artwork; the lesson supplies the transition code.
 
-![Map Lab showing the background-layers example, a selected room, BG0–BG3 controls, and room addition buttons.](media/editor/map-rooms.png)
+Select **ROOMS** to see the numbered screens. Click once to select, or
+double-click to fit a screen in the canvas. Press **G**, type a room ID and
+press Enter to jump there. **Room 2 (2, 1)** means ID 2, column 2, row 1.
+After adding a column to the left it becomes **Room 2 (3, 1)**.
+You can also launch the editor with `-project my-game -room 2`.
+For a scene group, open the group directory and pass the child's name.
+For example, `mtile edit -scene meadow -room 2 my-game` opens that room
+in the Map Editor. See [how to preview a room in a group](map-rooms.md#open-a-room-in-a-scene-group).
 
-Click **ROOMS** in Map Lab to show room controls. Click a room to select it;
-**+ LEFT**, **+ RIGHT**, **+ ABOVE**, and **+ BELOW** grow the map by a
-30×20-tile room column or row. Left and top additions move existing artwork
-on all backgrounds together. Click **ROOMS** again to resume tile painting.
+- **+ Left**, **+ Right**, **+ Up** and **+ Down** add a column or row.
+  Existing room IDs follow their tiles and objects. Protected backgrounds
+  keep their origin. Click **ROOMS** again to resume tile painting.
+- **CLEAR ROOM** highlights the selected area and shows its tile and object
+  counts. Only the active, unprotected background is checked initially.
+  Check **Objects** to include them. Uncheck the background to clear just
+  objects. Choose **CLEAR** to apply or **CANCEL** to keep everything.
+- In an unprotected strip, **CLOSE GAP** changes the operation to **DELETE**.
+  This removes the entire screen on all backgrounds, including its objects.
+  Ctrl/Cmd+Z undoes the operation. Ctrl/Cmd+S saves the changes.
+- **PLAY ROOM** builds the selected screen from the open scene and unsaved
+  edits when the scene has [enabled room previews](map-assets.md#numbered-rooms).
+  Reset restarts the preview. **Back to Map** or Esc discards its temporary
+  progress and returns to the same view. The campaign save and Develop
+  session stay separate.
 
-**DELETE ROOM** removes the selected room from a horizontal or vertical strip
-and closes the gap. In a two-dimensional grid (or the final remaining room),
-**CLEAR ROOM** empties only that room on all backgrounds, preserving neighboring
-rooms and their coordinates. Ctrl/Cmd+Z undoes either action; Ctrl/Cmd+S saves.
-These controls edit map artwork; game code still determines level transitions.
-Rooms use 1-based coordinates in the GUI, while Lua map cells start at zero.
-Room column 2 begins at cell X=30; row 2 begins at cell Y=20.
+Map cells start at zero. Column 2 begins at tile X=30 and row 2 at Y=20.
+Legacy games can still use a fixed position to draw a room.
 
 For example, drawing one room from a horizontal BG0 strip can use this fragment
 inside `_draw()` after `cls(0)`:
@@ -118,12 +159,24 @@ camera, hazards, and completion; adding artwork does not generate those rules.
 
 The keyboard alternatives remain `]` to add a column on the right and `[` to
 add a row below. Ctrl/Cmd with those keys shrinks the map by one room width
-or height, clamped to at least one tile; shrinking crops artwork on every
-plane. Use the room buttons for selection-aware delete/clear behavior.
+or height, clamped to at least one tile. Shrinking can crop artwork and
+objects. It is rejected if it would remove protected tiles.
 
 ## Sprite controls
 
 ![Sprite Lab Shared Tiles view with the pixel canvas, drawing tools, palette, flags, and shared sheet.](media/editor/shared-tiles.png)
+
+The [current picker](map-rooms.md#inspect-the-artwork) adds two view buttons
+above the tiles on the right. By default, **STANDARD** keeps each 8 × 8 tile at
+32 × 32 logical pixels. Each source pixel occupies a 4 × 4 square.
+Resizing the window changes how many tiles you see. Scroll over the
+picker to move vertically or hold **Shift** to scroll horizontally.
+
+Click **FIT ALL** to see the entire shared sheet or current OBJ page
+with square cells. Select a tile and click **STANDARD** to bring it into
+view at the fixed scale. These buttons leave your selection, the drawing
+canvas zoom and the saved artwork unchanged. A two-tile selection can
+still be rectangular.
 
 The Sprite Editor keeps its everyday tools in one compact rail below the
 pixel canvas. Pencil and Eraser support continuous click-drag painting. Fill
@@ -168,8 +221,8 @@ Sprite Lab separates three jobs:
 - **Poses** draws character artwork and registers complete poses for `pspr`.
 - **Animations** assembles registered poses into named clips for `anim`.
 
-OBJ pages are **512×320 pixels**, containing **2,560 8×8 tiles**. Like the
-Shared tiles view, each page fills the available canvas. These are ROM artwork
+OBJ pages are **512×320 pixels**, containing **2,560 8×8 tiles**. Choose
+**FIT ALL** for an overview of the selected page. These are ROM artwork
 pages, independent of the GBA's active OBJ memory. Mode 0's streaming path
 stages the active pose working set; its immutable resident alternative holds
 all statically reachable pose artwork in OBJ VRAM. OAM and scanline limits
@@ -414,6 +467,28 @@ sound may take a shared hardware channel.
 The build stops if source or asset changes cannot be saved. While a replacement
 build is pending or has failed, the running cartridge is marked **PREVIOUS BUILD**.
 The Build panel shows the latest attempt and its error separately.
+
+### Edit a scene group
+
+Open the directory with `scenes.json`. The **SCENE** menu lists the
+children in manifest order. Switching scenes saves the open child and
+keeps the current workspace. **Add Scene** appends a new child.
+**Remove Current Scene** removes the manifest entry after confirmation
+and keeps the folder on disk. Update any Lua calls that name a removed scene.
+
+Choose how much of the game to run.
+
+| Control | Starting point | Saves your edits? | Follows a transition to another scene? |
+| --- | --- | --- | --- |
+| Map Editor → Play Room | Selected playable room | No | No |
+| Develop → Play Scene Only | Open scene's normal entry | Yes | No |
+| Develop → Build + Reload | First scene in the group | Yes | Yes |
+
+The two single-scene previews show the destination when the scene exits.
+See the [scene authoring conventions](render-modes.md#scene-authoring-conventions)
+for initialization, shared modules, audio and saved progress.
+
+### Export a release ROM
 
 Use **Export .gba** under the preview to build a release cartridge for hardware
 or sharing. Choose the destination, then use **Show in Folder** to find the

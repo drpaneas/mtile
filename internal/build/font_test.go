@@ -103,7 +103,7 @@ func TestBuildLinksExactlyOneSelectedFontInROM(t *testing.T) {
 	}
 }
 
-func TestFontDemoUsesSupportedGlyphsAndMode4(t *testing.T) {
+func TestFontDemoUsesSupportedGlyphsAndMode0(t *testing.T) {
 	dir := filepath.Join("..", "..", "examples", "font-demo")
 	assets, err := assetsync.Load(dir)
 	if err != nil {
@@ -133,7 +133,7 @@ func TestFontDemoUsesSupportedGlyphsAndMode4(t *testing.T) {
 		}
 	}
 	analysis := (Service{Renderer: transpiler.RendererAuto}).CheckProject(dir, nil)
-	if !analysis.RendererReady || analysis.Renderer.Selected != transpiler.RendererMode4 || !strings.Contains(analysis.Renderer.Diagnostic, "M0_PRINT_SHAPE") {
+	if !analysis.RendererReady || analysis.Renderer.Selected != transpiler.RendererMode0 {
 		t.Fatalf("demo selection=%+v", analysis)
 	}
 }

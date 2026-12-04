@@ -4,6 +4,40 @@ package runtime
 
 import "testing"
 
+func TestFontAdvanceSoftwareLayout(t *testing.T) {
+	for _, advance := range []int{1, 4, 6, 12} {
+		f := fontBSolidFixture(t)
+		f.Advance = advance
+		var c Context
+		if !c.SetFont(f) {
+			t.Fatalf("rejected advance %d", advance)
+		}
+		// The bitmap always contributes all six columns, even when
+		// the next character starts inside it.
+		c.Cls(0)
+		if got := c.Print("AA", 3, 2, 9); got != 3+advance*2 || c.pixelRaw(3+advance+5, 11) != 9 {
+			t.Fatalf("advance %d: right edge %d or lost ink", advance, got)
+		}
+		if x := c.Print("A\tAA\bAA", 3, 12, 9); x != 3+7*advance {
+			t.Fatalf("advance %d: tab/backspace ended at %d", advance, x)
+		}
+		c.Cls(0)
+		if x := c.Print("AAA", 240-2*advance, 10, 9); x != 240 || c.pixelRaw(240-2*advance, 20) != 9 {
+			t.Fatalf("advance %d: wrap at %d", advance, x)
+		}
+		if x := c.Print("\x021 ", 40, 40, 9); x != 40+advance || c.pixelRaw(x-1, 40) != 1 || c.pixelRaw(x, 40) != 0 {
+			t.Fatalf("advance %d: background extent", advance)
+		}
+		for _, bad := range []int{-1, 13} {
+			invalid := *f
+			invalid.Advance = bad
+			if c.SetFont(&invalid) || c.font != f {
+				t.Fatal("invalid advance replaced the font")
+			}
+		}
+	}
+}
+
 func fontBSolidFixture(t *testing.T) *Font {
 	t.Helper()
 	f := *DefaultFont()

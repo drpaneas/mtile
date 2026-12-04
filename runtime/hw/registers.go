@@ -26,6 +26,13 @@ const (
 	BG2PD         uintptr = 0x04000026
 	BG2X          uintptr = 0x04000028
 	BG2Y          uintptr = 0x0400002C
+	WIN0H         uintptr = 0x04000040
+	WIN0V         uintptr = 0x04000044
+	WININ         uintptr = 0x04000048
+	WINOUT        uintptr = 0x0400004A
+	BLDCNT        uintptr = 0x04000050
+	BLDALPHA      uintptr = 0x04000052
+	BLDY          uintptr = 0x04000054
 	SOUND1CNT_L   uintptr = 0x04000060
 	SOUND1CNT_H   uintptr = 0x04000062
 	SOUND1CNT_X   uintptr = 0x04000064
@@ -46,6 +53,9 @@ const (
 	WAVE_RAM3     uintptr = 0x0400009C
 	FIFO_A        uintptr = 0x040000A0
 	FIFO_B        uintptr = 0x040000A4
+	DMA0SAD       uintptr = 0x040000B0
+	DMA0DAD       uintptr = 0x040000B4
+	DMA0CNT       uintptr = 0x040000B8
 	DMA1SAD       uintptr = 0x040000BC
 	DMA1DAD       uintptr = 0x040000C0
 	DMA1CNT       uintptr = 0x040000C4

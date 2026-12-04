@@ -49,7 +49,10 @@ func (g *generator) stmtNoAlloc(stmt luaparser.Stmt) bool {
 					return false
 				}
 			case *luaparser.IndexExpr:
-				return false
+				_, info, ok := g.numericArrayIndex(target)
+				if !ok || !g.sceneNumberArray(info) || !g.exprNoAlloc(target.Key) {
+					return false
+				}
 			default:
 				return false
 			}
@@ -105,6 +108,9 @@ func (g *generator) requiresHeap() bool {
 		name, _, recordDeclaration := numericRecordDeclaration(stmt)
 		if recordDeclaration {
 			if info := g.numericRecords[name]; info != nil && info.declaration == stmt {
+				continue
+			}
+			if info := g.numericArrays[name]; g.sceneNumberArray(info) && info.declaration == stmt {
 				continue
 			}
 		}
@@ -174,14 +180,15 @@ func (g *generator) exprNoAlloc(expr luaparser.Expr) bool {
 // effects. Calls omitted here simply retain root protection.
 func builtinNoAlloc(name string) bool {
 	switch name {
-	case "pause", "save_get", "save_set", "save_read", "save_write", "save_pending", "flr", "ceil", "abs", "sgn", "min", "max", "mid", "sin", "cos", "atan2", "sqrt", "rnd", "srand",
+	case "scene", "pause", "save_get", "save_set", "save_read", "save_write", "save_pending", "flr", "ceil", "abs", "sgn", "min", "max", "mid", "sin", "cos", "atan2", "sqrt", "rnd", "srand",
 		"band", "bor", "bxor", "bnot", "shl", "shr", "lshr", "rotl", "rotr",
 		"btn", "btnp", "t", "time", "stat", "tonum", "ord", "printh",
 		"sfx", "music", "sample", "pcm_music", "gba_note", "gba_stop",
+		"score_prepare", "score_start", "score_pause", "score_stop", "score_fade", "score_effect",
 		"del", "deli", "count", "all", "pairs",
 		"sget", "sset", "fget", "fset", "mget", "mset",
-		"cls", "pset", "pget", "line", "rect", "rectfill", "circ", "circfill", "spr", "sspr", "pspr", "anim", "map",
-		"camera", "clip", "pal", "palt", "pvariant", "color", "cursor":
+		"cls", "pset", "pget", "line", "rect", "rectfill", "circ", "circfill", "spr", "sspr", "pspr", "anim", "animframe", "map",
+		"camera", "clip", "pal", "palt", "pvariant", "color", "cursor", "windowmask", "windowspan", "darkness", "bgcopy", "bganim":
 		return true
 	}
 	return false

@@ -109,6 +109,31 @@ func TestMode0ResidentPoseDeduplicatesPackedPixelsAndPreservesLayout(t *testing.
 	}
 }
 
+func TestMode0ResidentPackedBankCanReuseExactReflections(t *testing.T) {
+	stamp := func(pixels []byte, x, y int, color byte) {
+		tile := y/8*2 + x/8
+		pixels[tile*32+(y%8)*4+(x%8)/2] |= color << (4 * (x % 2))
+	}
+	original, rotated := make([]byte, 128), make([]byte, 128)
+	stamp(original, 1, 2, 5)
+	stamp(original, 14, 11, 9)
+	stamp(rotated, 14, 13, 5)
+	stamp(rotated, 1, 4, 9)
+	runs := []mode0ResidentRun{{0, original}, {1, rotated}}
+	parts := []rt.PoseOBJ{{Width: 16, Height: 16}, {Width: 16, Height: 16, X: -4, Y: 9, Palette: 6, Flags: rt.PoseFlipY}}
+	if bank := packMode0ResidentRuns(runs, parts, 32, 2, false); bank != nil {
+		t.Fatal("unreflected runs unexpectedly fit in one object")
+	}
+	bank := packMode0ResidentRuns(runs, parts, 32, 2, true)
+	if !bytes.Equal(bank, original) || parts[1].TileOffset != parts[0].TileOffset {
+		t.Fatal("exact reflected objects should share one VRAM run")
+	}
+	want := rt.PoseOBJ{Width: 16, Height: 16, X: -4, Y: 9, Palette: 6, Flags: rt.PoseFlipX}
+	if parts[1] != want {
+		t.Fatalf("reflection must compose with authored flip and preserve the object layout: got %+v, want %+v", parts[1], want)
+	}
+}
+
 func TestMode0ResidentPoseHonorsLegacyTextAndPackingReservations(t *testing.T) {
 	opts := residentFixtureOptions(448)
 	opts.SheetW, opts.SheetH = 128, 32
@@ -171,5 +196,45 @@ func TestMode0ResidentPoseKeepsAlreadyProvenStreamingScenes(t *testing.T) {
 	code, report, err := TranspileWithReport("small.lua", "function _draw() cls() pspr(frame,0,0) end", opts)
 	if err != nil || report.Mode0PoseResident || !report.Mode0PoseStreaming || !strings.Contains(code, "var poseOBJStageRAM") {
 		t.Fatalf("small proven stream must retain its allocation: report=%+v err=%v", report, err)
+	}
+}
+
+func TestMode0ResidentPoseFallsBackToFourBitsWithoutVariants(t *testing.T) {
+	opts := psprMode0Opts()
+	opts.MapW, opts.MapH, opts.MapLayers, opts.MapPlaneMask = 1, 1, 4, 15
+	opts.Map = []uint16{1, 1, 1, 1}
+	opts.ObjSheetW, opts.ObjSheetH = 32*8, 16*8
+	opts.ObjSheet = make([]byte, opts.ObjSheetW*opts.ObjSheetH)
+	opts.PoseIndex, opts.PoseParts = nil, nil
+	for pose := 0; pose < 128; pose++ {
+		opts.PoseIndex = append(opts.PoseIndex, rt.PoseRange{Start: uint32(4 * pose), Count: 4})
+		for cell := 0; cell < 4; cell++ {
+			id := 4*pose + cell
+			sx, sy := (id%32)*8, (id/32)*8
+			for bit := 0; bit < 9; bit++ {
+				opts.ObjSheet[(sy+bit/8)*opts.ObjSheetW+sx+bit%8] = 1 + byte(id>>bit&1)
+			}
+			opts.PoseParts = append(opts.PoseParts, rt.PosePart{
+				Tile: uint16(id), X: int16(cell%2) * 8, Y: int16(cell/2) * 8,
+			})
+		}
+	}
+	source := `function _draw()
+ cls()
+ map(0,0,0,0,0,1,1)
+ map(1,0,0,0,0,1,1)
+ map(2,0,0,0,0,1,1)
+ map(3,0,0,0,0,1,1)
+ for i=1,64 do pspr(frame,i,0) end
+end`
+	code, report, err := TranspileWithReport("resident-four-bit.lua", source, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !report.Mode0PoseResident || report.Mode0PoseStreaming || !strings.Contains(code, "PoseOBJPalettes: poseOBJPalettesROM[:]") {
+		t.Fatalf("512 exact 8x8 cells should fit a 4bpp bank: report=%+v", report)
+	}
+	if !strings.Contains(code, "const PoseVariantBaseCount = 0") {
+		t.Fatal("packing must not create user-visible color variants")
 	}
 }

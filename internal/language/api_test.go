@@ -24,7 +24,7 @@ func TestReferenceCoversSupportedBuiltins(t *testing.T) {
 }
 
 func TestHoverUsesRendererContract(t *testing.T) {
-	for name, want := range map[string]string{"spr": "Mode 0 conditional", "circfill": "Mode 4 only", "btn": "Renderer independent", "mget": "Available in Mode 0 and Mode 4"} {
+	for name, want := range map[string]string{"spr": "Mode 0 conditional", "scene": "Forced Mode 0 only", "circfill": "Mode 4 only", "btn": "Renderer independent", "mget": "Available in Mode 0 and Mode 4"} {
 		entry, _ := Lookup(name)
 		if text := entry.Markdown(); !strings.Contains(text, want) || !strings.Contains(text, entry.Signature) {
 			t.Fatalf("%s hover = %q", name, text)

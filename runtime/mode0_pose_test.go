@@ -436,6 +436,9 @@ func TestMode0PSprCommitReservesUploadWindow(t *testing.T) {
 	if !c.hasMode0PsprUploads() {
 		t.Fatal("preparation lost the pending VRAM transfer")
 	}
+	if mode0SheetImmutable && len(c.mode0PoseStageWords()) != 0 && !presentWindowFits(161, c.mode0RequiredCommitCycles()) {
+		t.Fatal("a staged single-pose DMA was deferred after line 160")
+	}
 	c.PresentRender()
 	if c.hasMode0PsprUploads() {
 		t.Fatal("completed pose upload remains pending")

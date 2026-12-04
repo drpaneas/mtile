@@ -24,10 +24,7 @@ const (
 	spriteHeaderHeight    = workspaceHeaderHeight
 )
 
-// The map camera deliberately stops at 4x, but that makes compact 1x1 and
-// 2x2 spritesheets only 32px and 64px wide in a large workspace. The sheet
-// editor is a visual picker, so allow up to 16x (128px per 8x8 sprite cell)
-// while retaining square pixels and fit-to-panel behavior.
+// Fit All caps tiny sheets at 128 logical pixels per 8x8 cell.
 const spriteSheetMaxFitZoom = 16.0
 
 // GBA screen size in pixels/tiles, used only for the map editor's "native
@@ -41,10 +38,8 @@ const (
 
 // Sprite editor layout (all fixed logical-pixel rects).
 //
-// The color tools sit under the sprite canvas. The spritesheet uses
-// the full remaining width and a 3:2 grid canvas, so a native 30x20 sheet
-// fills it with square cells exactly. Non-native sheet aspects are
-// letterboxed rather than stretched.
+// The color tools sit under the sprite canvas. The sheet picker uses the
+// remaining space and keeps cells square in both Standard and Fit All.
 const (
 	spriteRailX            = 12
 	spriteRailWidth        = 360

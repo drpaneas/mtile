@@ -124,11 +124,22 @@ func (g *generator) collectChunkGlobals() {
 	}
 }
 
+func (g *generator) analyzeGlobalStorage() {
+	g.analyzeNumericArrays()
+	g.analyzeMonomorphicNumbers(false)
+	g.analyzeNumericConstants()
+	g.analyzeNumericRecords()
+}
+
 func (g *generator) globalReport() GlobalReport {
-	report := GlobalReport{Count: len(g.globals), Limit: GlobalLimit, Symbols: make([]GlobalSymbol, 0, len(g.globals))}
+	report := GlobalReport{Limit: GlobalLimit, Symbols: make([]GlobalSymbol, 0, len(g.globals))}
 	for _, name := range g.globals {
+		if g.opts.Mode0SceneBank && (g.numericConstants[name] != nil || g.sceneNumberArray(g.numericArrays[name]) || g.numericRecords[name] != nil) {
+			continue
+		}
 		report.Symbols = append(report.Symbols, GlobalSymbol{Name: name, Position: g.globalOrigins[name]})
 	}
+	report.Count = len(report.Symbols)
 	return report
 }
 
@@ -250,19 +261,21 @@ func (g *generator) collectBlockGlobals(block *luaparser.Block) {
 }
 
 func (g *generator) collectStmtStatics(stmt luaparser.Stmt) {
-	var clipNames map[*luaparser.StringExpr]bool
+	var resolvedLiterals map[*luaparser.StringExpr]bool
 	collectStmtExprs(stmt, func(expr luaparser.Expr) {
 		if call, ok := expr.(*luaparser.CallExpr); ok {
-			if name, _ := callKey(call); name == "anim" {
-				if _, literal := staticAnimationID(call.Args, g.opts); literal {
-					if clipNames == nil {
-						clipNames = make(map[*luaparser.StringExpr]bool)
-					}
-					clipNames[unparenExpr(call.Args[0]).(*luaparser.StringExpr)] = true
+			name, _ := callKey(call)
+			_, animation := staticAnimationID(call.Args, g.opts)
+			_, background := staticBGAnimID(call.Args, g.opts)
+			sceneLiteral := name == "print" && g.planScenePrint(call.Args).literal
+			if isAnimationBuiltin(name) && animation || name == "bganim" && background || sceneLiteral {
+				if resolvedLiterals == nil {
+					resolvedLiterals = make(map[*luaparser.StringExpr]bool)
 				}
+				resolvedLiterals[unparenExpr(call.Args[0]).(*luaparser.StringExpr)] = true
 			}
 		}
-		if str, ok := expr.(*luaparser.StringExpr); ok && clipNames[str] {
+		if str, ok := expr.(*luaparser.StringExpr); ok && resolvedLiterals[str] {
 			return
 		}
 		g.collectExprStatic(expr)

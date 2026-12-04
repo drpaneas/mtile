@@ -17,6 +17,13 @@ type AssetImage struct {
 	Sheet         []byte
 	SheetIndex    []uint16
 	Map           []uint16
+	// MapChunkIndex replaces Map for a streamed scene whose cells live in a
+	// shared, deduplicated 32x32 chunk pool. It holds one uint16 pool chunk id
+	// per dense storage plane, chunk row and chunk column. MapPool is the pool
+	// itself for images that own one; scene banks share a cartridge-wide pool
+	// installed with BindMode0MapPool instead.
+	MapChunkIndex []uint16
+	MapPool       []uint16
 	Flags         []byte
 	// PoseIndex/PoseParts back PSpr: PoseIndex[id] names the contiguous
 	// PoseParts span for a multi-part pose. Both are empty when the cart
@@ -65,8 +72,12 @@ type AssetMemory struct {
 	// ID. Zero means mixed/unknown; 1..256 encode a solid source color + 1.
 	// Init validates it against the source pixels before rendering trusts it.
 	SheetSolid []uint16
-	MapChunks  []MapChunk
-	MapEdits   []MapEdit
+	// Mode 0 scene background aliases. Nil retains the ordinary identity map.
+	Mode0BGTileEntries []uint16
+	// Packed character words are borrowed from the immutable scene ROM.
+	Mode0BGCharacters []uint32
+	MapChunks         []MapChunk
+	MapEdits          []MapEdit
 	// Optional Mode 4 raster storage. The generator supplies it only when a
 	// small, fixed, single-plane map and the target's EWRAM budget permit it.
 	MapRasterPixels []byte
@@ -210,7 +221,13 @@ func assetLensExact(image *AssetImage, ram *AssetMemory) bool {
 	if !ok || spriteN > 65536 || image.SpriteN != spriteN || ram.SpriteN != spriteN {
 		return false
 	}
-	if len(image.Map) != mapN || len(image.Flags) != spriteN || len(ram.Flags) != spriteN {
+	if !mapChunkIndexShapeValid(image, uint8(imageMask)) {
+		return false
+	}
+	if len(image.MapChunkIndex) == 0 && len(image.Map) != mapN {
+		return false
+	}
+	if len(image.Flags) != spriteN || len(ram.Flags) != spriteN {
 		return false
 	}
 	if readOnlySheet {

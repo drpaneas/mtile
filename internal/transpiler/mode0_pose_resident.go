@@ -14,11 +14,17 @@ import (
 // Every packed object's row-major pixels must remain contiguous; equal runs
 // (including runs inside a larger object) may share storage exactly.
 type mode0ResidentPosePlan struct {
-	base     int
-	words    []uint32
-	index    []runtimeapi.PoseOBJRange
-	parts    []runtimeapi.PoseOBJ
-	palettes []uint8
+	base         int
+	words        []uint32
+	index        []runtimeapi.PoseOBJRange
+	parts        []runtimeapi.PoseOBJ
+	palettes     []uint8
+	textPalettes []uint8
+}
+
+type mode0ResidentRun struct {
+	part   int
+	pixels []byte
 }
 
 func planMode0ResidentPoses(chunk *luaparser.Chunk, ops []mode0DrawOp, opts Options) *mode0ResidentPosePlan {
@@ -43,12 +49,23 @@ func planMode0ResidentPoses(chunk *luaparser.Chunk, ops []mode0DrawOp, opts Opti
 			return nil
 		}
 	}
-	return buildMode0ResidentPosePlan(chunk, ops, opts)
+	if plan := buildMode0ResidentPosePlan(chunk, ops, opts); plan != nil {
+		return plan
+	}
+	// The same hardware can hold twice as many 4bpp cells. Use it only
+	// when the ordinary resident bank did not fit and every object fits
+	// a proven 15-color bank. The OBJ palette must belong to these poses.
+	opts.PoseVariantBaseCount = len(opts.PoseIndex)
+	return buildMode0ResidentPosePlanWithPalette(chunk, ops, opts, true)
 }
 
 func buildMode0ResidentPosePlan(chunk *luaparser.Chunk, ops []mode0DrawOp, opts Options) *mode0ResidentPosePlan {
-	if len(opts.PoseVariantNames) > 0 {
-		for _, name := range []string{"spr", "sspr", "print", "pal", "palt", "sset"} {
+	return buildMode0ResidentPosePlanWithPalette(chunk, ops, opts, len(opts.PoseVariantNames) > 0)
+}
+
+func buildMode0ResidentPosePlanWithPalette(chunk *luaparser.Chunk, ops []mode0DrawOp, opts Options, packed bool) *mode0ResidentPosePlan {
+	if packed {
+		for _, name := range []string{"spr", "sspr", "pal", "palt", "sset"} {
 			if chunkCallsBuiltin(chunk, name) {
 				return nil
 			}
@@ -80,18 +97,19 @@ func buildMode0ResidentPosePlan(chunk *luaparser.Chunk, ops []mode0DrawOp, opts 
 	}
 	plan := &mode0ResidentPosePlan{base: base, index: make([]runtimeapi.PoseOBJRange, len(opts.PoseIndex))}
 	var layouts map[[2]int]mode0PaletteLayout
-	if len(opts.PoseVariantNames) > 0 {
+	if packed {
 		layouts, plan.palettes = mode0PaletteLayouts(opts, reachable)
 		if layouts == nil {
 			return nil
 		}
+		var ok bool
+		plan.palettes, plan.textPalettes, ok = mode0TextPaletteSlots(mode0TextAtlasKeysForOps(ops), plan.palettes)
+		if !ok {
+			return nil
+		}
 	}
 
-	type objectPixels struct {
-		part   int
-		pixels []byte
-	}
-	var runs []objectPixels
+	var runs []mode0ResidentRun
 	for id, pose := range opts.PoseIndex {
 		if !reachable[id] {
 			continue
@@ -115,7 +133,7 @@ func buildMode0ResidentPosePlan(chunk *luaparser.Chunk, ops []mode0DrawOp, opts 
 					copy(pixels[cell*64+row*8:cell*64+row*8+8], sheet[(y+row)*width+x:(y+row)*width+x+8])
 				}
 			}
-			if len(opts.PoseVariantNames) > 0 {
+			if packed {
 				layout, ok := layouts[[2]int{id % opts.PoseVariantBaseCount, objectIndex}]
 				if !ok {
 					return nil
@@ -123,7 +141,7 @@ func buildMode0ResidentPosePlan(chunk *luaparser.Chunk, ops []mode0DrawOp, opts 
 				pixels = layout.pixels
 				object.Palette = layout.banks[id/opts.PoseVariantBaseCount]
 			}
-			runs = append(runs, objectPixels{part: len(plan.parts), pixels: pixels})
+			runs = append(runs, mode0ResidentRun{part: len(plan.parts), pixels: pixels})
 			plan.parts = append(plan.parts, object)
 		}
 	}
@@ -133,33 +151,18 @@ func buildMode0ResidentPosePlan(chunk *luaparser.Chunk, ops []mode0DrawOp, opts 
 	// Larger runs first let smaller objects reuse tiles within them. Stable
 	// ordering makes the exact allocation independent of map iteration order.
 	sort.SliceStable(runs, func(i, j int) bool { return len(runs[i].pixels) > len(runs[j].pixels) })
-	var bank []byte
 	unit := 64
 	if len(plan.palettes) > 0 {
 		unit = 32
 	}
-	for _, run := range runs {
-		offset := -1
-		for at := 0; at+len(run.pixels) <= len(bank); at += unit {
-			if bytes.Equal(bank[at:at+len(run.pixels)], run.pixels) {
-				offset = at
-				break
-			}
-		}
-		if offset < 0 {
-			// Reuse a matching suffix before appending the remainder. This is
-			// exact sequence sharing, never a pixel/shape approximation.
-			overlap := min(len(bank), len(run.pixels))
-			for overlap > 0 && !bytes.Equal(bank[len(bank)-overlap:], run.pixels[:overlap]) {
-				overlap -= unit
-			}
-			offset = len(bank) - overlap
-			bank = append(bank, run.pixels[overlap:]...)
-			if (len(bank)+63)/64 > limit-base {
-				return nil
-			}
-		}
-		plan.parts[run.part].TileOffset = uint16(offset / unit)
+	bank := packMode0ResidentRuns(runs, plan.parts, unit, limit-base, false)
+	if bank == nil && unit == 32 {
+		// When ordinary 4bpp packing exceeds the limit, use byte-exact
+		// reflected runs. OBJ flip bits keep the output pixels identical.
+		bank = packMode0ResidentRuns(runs, plan.parts, unit, limit-base, true)
+	}
+	if bank == nil {
+		return nil
 	}
 	for id := range plan.index {
 		if reachable[id] {
@@ -176,12 +179,77 @@ func buildMode0ResidentPosePlan(chunk *luaparser.Chunk, ops []mode0DrawOp, opts 
 	return plan
 }
 
+func packMode0ResidentRuns(runs []mode0ResidentRun, parts []runtimeapi.PoseOBJ, unit, tileLimit int, reflect bool) []byte {
+	var bank []byte
+	for _, run := range runs {
+		part := &parts[run.part]
+		offset := findMode0ResidentRun(bank, run.pixels, unit)
+		if offset < 0 && reflect {
+			for _, flip := range []uint8{runtimeapi.PoseFlipX, runtimeapi.PoseFlipY, runtimeapi.PoseFlipX | runtimeapi.PoseFlipY} {
+				reflected := reflectMode0Resident4bpp(run.pixels, int(part.Width), int(part.Height), flip)
+				offset = findMode0ResidentRun(bank, reflected, unit)
+				if offset >= 0 {
+					part.Flags ^= flip
+					break
+				}
+			}
+		}
+		if offset < 0 {
+			// Reuse a matching suffix before appending the remainder.
+			overlap := min(len(bank), len(run.pixels))
+			for overlap > 0 && !bytes.Equal(bank[len(bank)-overlap:], run.pixels[:overlap]) {
+				overlap -= unit
+			}
+			offset = len(bank) - overlap
+			bank = append(bank, run.pixels[overlap:]...)
+			if (len(bank)+63)/64 > tileLimit {
+				return nil
+			}
+		}
+		part.TileOffset = uint16(offset / unit)
+	}
+	return bank
+}
+
+func findMode0ResidentRun(bank, pixels []byte, unit int) int {
+	for offset := 0; offset+len(pixels) <= len(bank); offset += unit {
+		if bytes.Equal(bank[offset:offset+len(pixels)], pixels) {
+			return offset
+		}
+	}
+	return -1
+}
+
+// An OBJ run holds row-major tiles; each byte contains two adjacent pixels.
+func reflectMode0Resident4bpp(source []byte, width, height int, flip uint8) []byte {
+	reflected := make([]byte, len(source))
+	byteWidth := width / 2
+	for y := range height {
+		sy := y
+		if flip&runtimeapi.PoseFlipY != 0 {
+			sy = height - 1 - y
+		}
+		for x := range byteWidth {
+			sx := x
+			if flip&runtimeapi.PoseFlipX != 0 {
+				sx = byteWidth - 1 - x
+			}
+			value := source[(sy/8*(width/8)+sx/4)*32+sy%8*4+sx%4]
+			if flip&runtimeapi.PoseFlipX != 0 {
+				value = value>>4 | value<<4
+			}
+			reflected[(y/8*(width/8)+x/4)*32+y%8*4+x%4] = value
+		}
+	}
+	return reflected
+}
+
 func mode0ResidentPosesForChunk(chunk *luaparser.Chunk, opts Options) *mode0ResidentPosePlan {
 	for _, stmt := range chunk.Body {
 		if fn, ok := stmt.(*luaparser.FunctionDeclStmt); ok && functionKey(fn) == "_draw" {
 			ops, _, err := mode0WalkDraw(chunk, fn, newMode0SpriteIDAnalysis(chunk), opts)
 			if err == nil {
-				return planMode0ResidentPoses(chunk, ops, opts)
+				return planMode0ResidentPoses(chunk, ops, mode0TextOptions(chunk, ops, opts))
 			}
 		}
 	}

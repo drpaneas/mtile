@@ -68,11 +68,11 @@ func mode0PutOAMEntry(data *[hw.OAMBytes]byte, slot int, attr0, attr1, attr2 uin
 
 func (c *Context) applyMode0ObjectPalette() {
 	for index := 0; index < 256; index++ {
-		hw.SetPaletteRAM16(256+index, c.palette[c.rendererPaletteIndex(index)])
+		hw.SetPaletteRAM16(256+index, c.rendererColor(index))
 	}
 	if c.cart != nil {
 		for index, source := range c.cart.PoseOBJPalettes {
-			hw.SetPaletteRAM16(256+index, c.palette[c.rendererPaletteIndex(int(source))])
+			hw.SetPaletteRAM16(256+index, c.rendererColor(int(source)))
 		}
 	}
 }
@@ -80,7 +80,7 @@ func (c *Context) applyMode0ObjectPalette() {
 // Both banks use the same draw/display remaps. Consume the shared dirty flag
 // only after copying both, so OAM movement alone never rewrites 256 colors.
 // Palette changes are committed even on a frame with no visible objects.
-func (c *Context) applyMode0Palettes() {
+func (c *Context) applyMode0Palettes(blackBackdrop bool) {
 	c.ensurePaletteState()
 	if !c.paletteDirty {
 		return
@@ -88,14 +88,18 @@ func (c *Context) applyMode0Palettes() {
 	// Both banks have the same mapping. Resolve each color once and write
 	// paired halfwords to each bank, avoiding a second 256-color remap pass.
 	for index := 0; index < 256; index += 2 {
-		lo := c.palette[c.rendererPaletteIndex(index)]
-		hi := c.palette[c.rendererPaletteIndex(index+1)]
-		hw.SetPaletteRAM32(index, lo, hi)
+		lo := c.rendererColor(index)
+		hi := c.rendererColor(index + 1)
+		if blackBackdrop && index == 0 {
+			hw.SetPaletteRAM32(index, 0, hi)
+		} else {
+			hw.SetPaletteRAM32(index, lo, hi)
+		}
 		hw.SetPaletteRAM32(256+index, lo, hi)
 	}
 	if c.cart != nil && len(c.cart.PoseOBJPalettes) > 0 {
 		for index, source := range c.cart.PoseOBJPalettes {
-			hw.SetPaletteRAM16(256+index, c.palette[c.rendererPaletteIndex(int(source))])
+			hw.SetPaletteRAM16(256+index, c.rendererColor(int(source)))
 		}
 	}
 	c.paletteDirty = false
@@ -139,14 +143,25 @@ func (c *Context) initMode0Objects() {
 		}
 	}
 	c.applyMode0ObjectPalette()
+	c.invalidateMode0PoseSites()
+}
+
+func (c *Context) invalidateMode0PoseSites() {
 	for site := range c.mode0PsprLastID {
 		c.mode0PsprLastID[site] = -1
 	}
 }
 
+func (c *Context) bindMode0SceneObjects() {
+	c.invalidateMode0PoseSites()
+	// Disable old slots, including slots above the new scene's object count.
+	c.mode0PreviousObjs = 128
+	c.bindMode0ResidentPoses()
+}
+
 func (c *Context) uploadMode0ObjectTile(id int, tile []byte) uint32 {
 	if id < 0 || id >= mode0ObjectTileLimit || mode0PackedObjectReservedSource(id) ||
-		mode0TextObjectTileReserved(id) || len(tile) < 64 {
+		c.mode0TextObjectTileReserved(id) || len(tile) < 64 {
 		return 0
 	}
 	if id == 0 {

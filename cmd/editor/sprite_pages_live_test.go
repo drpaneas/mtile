@@ -23,8 +23,8 @@ func assertLiveObjectPageVisible(t *testing.T, g *Game) {
 		t.Fatalf("page %+v is not fully visible: screen (%g,%g)-(%g,%g), canvas %+v, camera %+v", p, x1, y1, x2, y2, canvas, g.sheetCam)
 	}
 	if math.Abs(x1-float64(canvas.X)) > epsilon || math.Abs(y1-float64(canvas.Y)) > epsilon ||
-		math.Abs(x2-float64(canvas.X+canvas.W)) > epsilon || math.Abs(y2-float64(canvas.Y+canvas.H)) > epsilon {
-		t.Fatalf("page does not fill its canvas: screen (%g,%g)-(%g,%g), canvas %+v", x1, y1, x2, y2, canvas)
+		g.sheetCam.TileSize() != g.sheetCam.TileSizeY() {
+		t.Fatalf("page must have square tiles at the canvas origin: camera %+v, canvas %+v", g.sheetCam, canvas)
 	}
 	if !g.renderRequested {
 		t.Fatal("page changed without requesting a render")
@@ -42,6 +42,7 @@ func TestObjectPageAddSwitchUndoRefreshesLiveView(t *testing.T) {
 			g := newTestGame(t, 32, 32, 2, 2)
 			t.Cleanup(g.closeNativePerformance)
 			g.Layout(size[0], size[1])
+			g.setSheetFitAll(true)
 			if err := g.setObjEditing(true); err != nil {
 				t.Fatal(err)
 			}
@@ -99,6 +100,7 @@ func TestLegacyObjectSheetOpensLargerPagesWithoutRestart(t *testing.T) {
 	g.model.ObjSheet = &assetsync.Spritesheet{Width: 800, Height: 640}
 	g.model.Animation = assetsync.AnimationWorkspace{}
 	g.Layout(minimumScreenWidth, minimumScreenHeight)
+	g.setSheetFitAll(true)
 	if err := g.setObjEditing(true); err != nil {
 		t.Fatal(err)
 	}

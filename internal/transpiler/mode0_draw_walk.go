@@ -7,18 +7,22 @@ import (
 )
 
 type mode0DrawOp struct {
-	name           string
-	call           *luaparser.CallExpr
-	copies         int
-	lastID         int
-	sprW           int
-	sprH           int
-	printKind      mode0PrintTextKind
-	atlasOnly      bool
-	allocationOnly bool
-	psprUnique     int
-	psprParts      int
-	psprIDs        []int
+	name             string
+	call             *luaparser.CallExpr
+	copies           int
+	lastID           int
+	sprW             int
+	sprH             int
+	printKind        mode0PrintTextKind
+	textGroup        int
+	textRect         [4]int
+	textX, textY     *int
+	screenX, screenY *int
+	atlasOnly        bool
+	allocationOnly   bool
+	psprUnique       int
+	psprParts        int
+	psprIDs          []int
 	// tileLinkMap is the map() call whose linked objects this synthetic pose
 	// site draws; see mode0_tile_links.go.
 	tileLinkMap *luaparser.CallExpr
@@ -257,7 +261,7 @@ func (w *mode0DrawWalker) walkCall(call *luaparser.CallExpr, env mode0NumEnv, co
 		}
 		w.ops = append(w.ops, mode0DrawOp{name: name, call: call, copies: copies, lastID: lastID, sprW: sprW, sprH: sprH})
 		return nil
-	case "pspr", "anim":
+	case "pspr", "anim", "animframe":
 		ids, unique, parts, err := validateMode0PsprCallWithEnv(call, w.opts, w.analysis, w.eval, env)
 		if err != nil {
 			return err
@@ -272,7 +276,16 @@ func (w *mode0DrawWalker) walkCall(call *luaparser.CallExpr, env mode0NumEnv, co
 		})
 		return nil
 	case "camera":
-		w.ops = append(w.ops, mode0DrawOp{name: name, call: call, copies: copies})
+		op := mode0DrawOp{name: name, call: call, copies: copies}
+		zero := 0
+		op.textX, op.textY = &zero, &zero
+		if len(call.Args) > 0 {
+			op.textX = w.textConstant(call.Args[0], env)
+		}
+		if len(call.Args) > 1 {
+			op.textY = w.textConstant(call.Args[1], env)
+		}
+		w.ops = append(w.ops, op)
 		return nil
 	case "print":
 		kind := mode0PrintTextInvalid
@@ -282,7 +295,7 @@ func (w *mode0DrawWalker) walkCall(call *luaparser.CallExpr, env mode0NumEnv, co
 		if _, err := validateMode0PrintCall(call, kind); err != nil {
 			return err
 		}
-		w.ops = append(w.ops, mode0DrawOp{name: name, call: call, copies: copies, printKind: kind})
+		w.ops = append(w.ops, mode0DrawOp{name: name, call: call, copies: copies, printKind: kind, textX: w.textConstant(call.Args[1], env), textY: w.textConstant(call.Args[2], env)})
 		return nil
 	}
 	if _, builtin := Builtins[name]; builtin {
@@ -296,7 +309,7 @@ func (w *mode0DrawWalker) walkCall(call *luaparser.CallExpr, env mode0NumEnv, co
 		// Only follow bodies that can affect the renderer's operation trace.
 		if w.graph.firstBuiltinFromBlock(fn.Body, map[string]bool{
 			"cls": true, "map": true, "spr": true, "sspr": true,
-			"pspr": true, "anim": true, "print": true, "camera": true,
+			"pspr": true, "anim": true, "animframe": true, "print": true, "camera": true,
 		}, make(map[*luaparser.FunctionDeclStmt]bool)) == nil {
 			continue
 		}
@@ -359,7 +372,7 @@ func (w *mode0DrawWalker) walkExprs(exprs []luaparser.Expr, env mode0NumEnv, cop
 func (w *mode0DrawWalker) recordLoopConditionEffects(ops []mode0DrawOp) {
 	for i := range ops {
 		switch ops[i].name {
-		case "spr", "sspr", "pspr", "anim", "print":
+		case "spr", "sspr", "pspr", "anim", "animframe", "print":
 			w.unbounded = true
 		case "camera":
 			// Only the possible rebase is known at the loop exit.
@@ -498,7 +511,8 @@ func (w *mode0DrawWalker) blockHasDrawOp(block *luaparser.Block) bool {
 		for _, stmt := range body.Body {
 			if w.graph.firstBuiltinFromStmt(stmt, "spr") != nil ||
 				w.graph.firstBuiltinFromStmt(stmt, "sspr") != nil ||
-				(w.graph.firstBuiltinFromStmt(stmt, "pspr") != nil || w.graph.firstBuiltinFromStmt(stmt, "anim") != nil) ||
+				(w.graph.firstBuiltinFromStmt(stmt, "pspr") != nil || w.graph.firstBuiltinFromStmt(stmt, "anim") != nil ||
+					w.graph.firstBuiltinFromStmt(stmt, "animframe") != nil) ||
 				w.graph.firstBuiltinFromStmt(stmt, "print") != nil {
 				return true
 			}
@@ -541,4 +555,16 @@ func (w *mode0DrawWalker) blockHasDrawOp(block *luaparser.Block) bool {
 	}
 	_ = visiting
 	return walk(block)
+}
+
+func (w *mode0DrawWalker) textConstant(expr luaparser.Expr, env mode0NumEnv) *int {
+	values, ok := w.eval.nums(expr, env)
+	if !ok || len(values) != 1 {
+		return nil
+	}
+	value, ok := mode0StaticRuntimeInt(&luaparser.NumberExpr{Value: values[0]})
+	if !ok {
+		return nil
+	}
+	return &value
 }

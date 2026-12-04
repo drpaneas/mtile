@@ -66,6 +66,9 @@ func Load(projectDir string) (*Assets, error) {
 	if err := attachTileLinks(projectDir, assets, len(poses.Poses)); err != nil {
 		return nil, err
 	}
+	if err := attachBGAnimation(projectDir, assets); err != nil {
+		return nil, err
+	}
 	if err := attachPoseColorVariants(assets, *poses); err != nil {
 		return nil, err
 	}
@@ -120,6 +123,9 @@ func LoadProject(projectDir string) (Project, error) {
 	if err := validateProjectRenderer(project.Renderer); err != nil {
 		return Project{}, fmt.Errorf("project renderer: %w", err)
 	}
+	if err := validateProjectFrameClock(project.FrameClock); err != nil {
+		return Project{}, fmt.Errorf("project frameClock: %w", err)
+	}
 	if err := validateMapEditCapacity(project.MapEditCapacity); err != nil {
 		return Project{}, fmt.Errorf("project mapEditCapacity: %w", err)
 	}
@@ -150,6 +156,9 @@ func SaveProject(projectDir string, project Project) error {
 	if err := validateProjectRenderer(project.Renderer); err != nil {
 		return fmt.Errorf("project renderer: %w", err)
 	}
+	if err := validateProjectFrameClock(project.FrameClock); err != nil {
+		return fmt.Errorf("project frameClock: %w", err)
+	}
 	if err := validateMapEditCapacity(project.MapEditCapacity); err != nil {
 		return fmt.Errorf("project mapEditCapacity: %w", err)
 	}
@@ -170,6 +179,15 @@ func validateProjectRenderer(renderer string) error {
 		return nil
 	default:
 		return fmt.Errorf("must be mode4, mode0, or auto, got %q", renderer)
+	}
+}
+
+func validateProjectFrameClock(clock string) error {
+	switch clock {
+	case "", "game", "display":
+		return nil
+	default:
+		return fmt.Errorf("must be game or display, got %q", clock)
 	}
 }
 
@@ -211,6 +229,16 @@ func LoadMap(projectDir string) (*Map, error) {
 	var mapData Map
 	if err := readJSON(filepath.Join(projectDir, "assets", "map.json"), &mapData); err != nil {
 		return nil, fmt.Errorf("read map.json: %w", err)
+	}
+	objects, err := LoadMapObjects(projectDir)
+	if err != nil {
+		return nil, err
+	}
+	mapData.ObjectKinds, mapData.Objects = objects.ObjectKinds, objects.Objects
+	mapData.ObjectPreviews = objects.ObjectPreviews
+	mapData.Rooms = objects.Rooms
+	if err := mapData.validateObjectBounds(); err != nil {
+		return nil, fmt.Errorf("read %s: %w", MapObjectsFilename, err)
 	}
 	return &mapData, nil
 }
@@ -256,7 +284,23 @@ func SaveMap(projectDir string, mapData *Map) error {
 	if err := validateMap(*mapData, spriteN); err != nil {
 		return err
 	}
-	return writeJSON(filepath.Join(projectDir, "assets", "map.json"), mapData)
+	tiles := *mapData
+	tiles.Rooms = nil
+	tiles.ObjectKinds, tiles.ObjectPreviews, tiles.Objects = nil, nil, nil
+	if err := writeJSON(filepath.Join(projectDir, "assets", "map.json"), &tiles); err != nil {
+		return err
+	}
+	if mapData.Rooms != nil || len(mapData.ObjectKinds) > 0 {
+		objects := mapData.objectData()
+		if objects.ObjectKinds == nil {
+			objects.ObjectKinds = []string{}
+		}
+		if objects.Objects == nil {
+			objects.Objects = []MapObject{}
+		}
+		return writeJSON(filepath.Join(projectDir, MapObjectsFilename), &objects)
+	}
+	return nil
 }
 
 func flatten(project Project, sheet Spritesheet, mapData Map, palette Palette) (*Assets, error) {
@@ -616,6 +660,9 @@ func (t *intervalMaxTree) push(node int) {
 }
 
 func validateMap(mapData Map, spriteN int) error {
+	if err := mapData.ValidateObjects(); err != nil {
+		return err
+	}
 	if mapData.Width < 0 || mapData.Height < 0 {
 		return fmt.Errorf("map dimensions must be nonnegative, got %dx%d", mapData.Width, mapData.Height)
 	}

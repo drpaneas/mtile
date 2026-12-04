@@ -6,6 +6,7 @@ package editor
 
 import (
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -46,7 +47,10 @@ func reservedSpriteEditError(id int) error {
 // Model is one editable native project. Sheet and map dimensions are project
 // data, not a fixed display or cartridge size.
 type Model struct {
-	Fonts     map[string]*assetsync.Font
+	Fonts map[string]*assetsync.Font
+	// Saved documents are independent of the editable font and undo history.
+	savedSharedFonts map[string][]byte
+
 	Dir       string
 	Project   assetsync.Project
 	Sheet     assetsync.Spritesheet
@@ -54,6 +58,8 @@ type Model struct {
 	Poses     assetsync.PoseFile
 	Animation assetsync.AnimationWorkspace
 	Map       assetsync.Map
+	// Undo may go back to an implicit grid after the first room-only save.
+	savedRoomLayout bool
 	// TileLinks draw linked shared tiles as poses or clips; see tilelinks.go.
 	TileLinks assetsync.TileLinkFile
 
@@ -250,6 +256,15 @@ func (m *Model) Save() error {
 	if err := assetsync.SaveMap(m.Dir, &m.Map); err != nil {
 		return err
 	}
+	if m.savedRoomLayout && m.Map.Rooms == nil && len(m.Map.ObjectKinds) == 0 {
+		// Tile-only imports deliberately leave the companion alone. An
+		// editor undo must also undo the room-only companion we wrote.
+		err := os.Remove(filepath.Join(m.Dir, assetsync.MapObjectsFilename))
+		if err != nil && !os.IsNotExist(err) {
+			return err
+		}
+	}
+	m.savedRoomLayout = m.Map.Rooms != nil && len(m.Map.ObjectKinds) == 0
 	if err := assetsync.SaveTileLinks(m.Dir, &m.TileLinks); err != nil {
 		return err
 	}
@@ -802,6 +817,10 @@ func (m *Model) ResizeMap(width, height int) error {
 	if m == nil {
 		return fmt.Errorf("editor model is required")
 	}
+	return m.resizeMap(width, height, m.Map.RoomID)
+}
+
+func (m *Model) resizeMap(width, height int, oldID func(col, row int) int) error {
 	if width < 1 || height < 1 {
 		return fmt.Errorf("map dimensions must be positive, got %dx%d", width, height)
 	}
@@ -812,8 +831,11 @@ func (m *Model) ResizeMap(width, height int) error {
 	copyW := min(oldW, width)
 	copyH := min(oldH, height)
 	resized := assetsync.Map{Width: width, Height: height}
+	rooms, err := resizeRoomLayout(m.Map, resized, oldID)
+	if err != nil {
+		return err
+	}
 	if m.Map.IsLayered() {
-		var err error
 		resized, err = assetsync.NewLayeredMap(width, height)
 		if err != nil {
 			return err
@@ -822,6 +844,14 @@ func (m *Model) ResizeMap(width, height int) error {
 		resized.Cells = make([]int, width*height)
 	}
 	resized.UnknownFields = m.Map.UnknownFields
+	resized.Rooms = rooms
+	resized.ObjectKinds = m.Map.ObjectKinds
+	resized.ObjectPreviews = m.Map.ObjectPreviews
+	for _, object := range m.Map.Objects {
+		if object.X/8 < width && object.Y/8 < height {
+			resized.Objects = append(resized.Objects, object)
+		}
+	}
 	for i := range resized.Layers {
 		for _, old := range m.Map.Layers {
 			if old.ID == resized.Layers[i].ID {
@@ -831,6 +861,13 @@ func (m *Model) ResizeMap(width, height int) error {
 	}
 	for layer := 0; layer < m.Map.LayerCount(); layer++ {
 		source := m.Map.LayerCells(layer)
+		if m.Map.RoomLayerProtected(layer) && (width < oldW || height < oldH) {
+			for i, tile := range source {
+				if tile != 0 && (i%oldW >= width || i/oldW >= height) {
+					return fmt.Errorf("resize would remove shared BG%d tiles", layer)
+				}
+			}
+		}
 		target := resized.LayerCells(layer)
 		for y := 0; y < copyH; y++ {
 			src := y * oldW
@@ -991,7 +1028,17 @@ func mapAreaChanged(before, after assetsync.Map, layer, x, y, width, height int)
 
 func cloneMap(value assetsync.Map) assetsync.Map {
 	cloned := value
+	if r := value.Rooms; r != nil {
+		rooms := *r
+		rooms.IDs = slices.Clone(r.IDs)
+		rooms.Playable = slices.Clone(r.Playable)
+		rooms.ProtectedBG = slices.Clone(r.ProtectedBG)
+		cloned.Rooms = &rooms
+	}
 	cloned.Cells = slices.Clone(value.Cells)
+	cloned.ObjectKinds = slices.Clone(value.ObjectKinds)
+	cloned.ObjectPreviews = maps.Clone(value.ObjectPreviews)
+	cloned.Objects = slices.Clone(value.Objects)
 	cloned.Layers = slices.Clone(value.Layers)
 	for i := range cloned.Layers {
 		cloned.Layers[i].Cells = slices.Clone(value.Layers[i].Cells)

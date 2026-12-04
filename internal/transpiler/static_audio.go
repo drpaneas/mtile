@@ -3,10 +3,20 @@ package transpiler
 import (
 	"fmt"
 	"math"
+	"slices"
 
 	"github.com/drpaneas/mtile/internal/luaparser"
 	"github.com/drpaneas/mtile/runtime/audio"
 )
+
+// UsesNativeAudio reports whether a Lua bundle issues a native playback command.
+func UsesNativeAudio(name, source string) (bool, error) {
+	chunk, err := luaparser.ParseString(name, source)
+	if err != nil {
+		return false, err
+	}
+	return chunkUsesNativeAudio(chunk), nil
+}
 
 // validateStaticAudioCalls catches only IDs that are unambiguously numeric
 // literals in a project that links audio assets. Dynamic expressions retain
@@ -220,9 +230,18 @@ func (g *generator) audioAssetPath(name string) string {
 // Mtile has no first-class functions or closures, so every sset mutation is
 // syntactically visible in the AST and immutable-sheet selection is exact.
 func chunkCallsBuiltin(chunk *luaparser.Chunk, name string) bool {
-	found := false
+	return firstChunkBuiltin(chunk, name) != nil
+}
+
+// Keep the offending source location for renderer errors, including calls
+// in helpers and top-level code.
+func firstChunkBuiltin(chunk *luaparser.Chunk, names ...string) *luaparser.CallExpr {
+	var found *luaparser.CallExpr
 	var visitStmt func(luaparser.Stmt)
 	visitStmt = func(stmt luaparser.Stmt) {
+		if found != nil {
+			return
+		}
 		if fn, ok := stmt.(*luaparser.FunctionDeclStmt); ok {
 			for _, bodyStmt := range fn.Body.Body {
 				visitStmt(bodyStmt)
@@ -231,11 +250,11 @@ func chunkCallsBuiltin(chunk *luaparser.Chunk, name string) bool {
 		}
 		collectStmtExprs(stmt, func(e luaparser.Expr) {
 			call, ok := e.(*luaparser.CallExpr)
-			if !ok {
+			if !ok || found != nil {
 				return
 			}
-			if key, ok := callKey(call); ok && key == name {
-				found = true
+			if key, ok := callKey(call); ok && slices.Contains(names, key) {
+				found = call
 			}
 		})
 	}

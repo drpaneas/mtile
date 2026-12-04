@@ -109,6 +109,7 @@ func (g *Game) setMode(mode editorMode) {
 	if g.mode == modeMap {
 		g.mapTool = mapToolPaint
 		g.resetMapAreaInteraction()
+		g.cancelMapObjectDrag()
 	}
 	if g.mode == modeMusic {
 		g.finishNativeNoteDrag()
@@ -221,11 +222,17 @@ func (g *Game) handleModeNavigation() bool {
 func (g *Game) drawEditorTabs(screen *ebiten.Image) {
 	fillRect(screen, editorTabsRect, color.RGBA{R: 25, G: 22, B: 46, A: 255})
 	drawLine(screen, 0, editorTabsRect.H-1, editorTabsRect.W, editorTabsRect.H-1, colorBorder)
-	brand := editor.Rect{X: 12, Y: 5, W: 104, H: editorTabsHeight - 10}
-	fillRect(screen, brand, colorIndigo)
-	strokeRect(screen, brand, colorShellBorder)
-	drawTextCentered(screen, "MTILE", brand, colorText)
-	fillRect(screen, editor.Rect{X: brand.X + brand.W - 13, Y: brand.Y + 8, W: 7, H: 7}, colorRun)
+	brand := sceneTriggerRect()
+	if g.sceneSwitcherAvailable() {
+		// The scene group's switcher owns the brand slot: the rest of the top
+		// row is already nearly full at the minimum 1024px window width.
+		g.drawSceneTrigger(screen, brand)
+	} else {
+		fillRect(screen, brand, colorIndigo)
+		strokeRect(screen, brand, colorShellBorder)
+		drawTextCentered(screen, "MTILE", brand, colorText)
+		fillRect(screen, editor.Rect{X: brand.X + brand.W - 13, Y: brand.Y + 8, W: 7, H: 7}, colorRun)
+	}
 	for index, mode := range primaryEditorModes {
 		r := editorTabRect(mode)
 		if primaryMode(mode) == primaryMode(g.mode) {

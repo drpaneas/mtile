@@ -78,7 +78,7 @@ func (g *Game) startDevelopROMExport() {
 	if busy || g.romExport.ready != nil {
 		return
 	}
-	projectDir := g.model.Dir
+	projectDir := g.buildProjectDir()
 	g.startROMExportJob("CHOOSE FILE…", func(ctx context.Context) developROMExportResult {
 		path, err := chooseDevelopExportROMPath(ctx, projectDir)
 		return developROMExportResult{destination: path, err: err}
@@ -119,7 +119,7 @@ func (g *Game) pumpDevelopROMExport() {
 			g.setROMExportMessage("export blocked: " + g.statusMsg)
 			return
 		}
-		projectDir := g.model.Dir
+		projectDir := g.buildProjectDir()
 		g.setROMExportMessage("Building release cartridge…")
 		g.startROMExportJob("EXPORTING…", func(context.Context) developROMExportResult {
 			rom, err := buildDevelopReleaseROM(projectDir, result.destination)

@@ -1304,15 +1304,17 @@ func TestPlaceGridSpritesNonSquareSelection(t *testing.T) {
 	}
 }
 
-func TestSheetCameraFillsEntireAvailableCanvas(t *testing.T) {
+func assertStandardSheetScale(t *testing.T, g *Game) {
+	t.Helper()
+	if g.sheetCam.TileSize() != 32 || g.sheetCam.TileSizeY() != 32 {
+		t.Fatalf("standard tile is %gx%g, want 32x32", g.sheetCam.TileSize(), g.sheetCam.TileSizeY())
+	}
+}
+
+func TestStandardSheetCameraStartsAtPanelOrigin(t *testing.T) {
 	g := newTestGame(t, 240, 160, 10, 10)
 	canvas := g.sheetGridCanvas()
-	cols, rows := g.spriteCols(), g.spriteRows()
-	sheetW := g.sheetCam.TileSize() * float64(cols)
-	sheetH := g.sheetCam.TileSizeY() * float64(rows)
-	if diff(sheetW, float64(canvas.W)) > 0.001 || diff(sheetH, float64(canvas.H)) > 0.001 {
-		t.Fatalf("30x20 sheet %gx%g, want exact grid canvas %dx%d", sheetW, sheetH, canvas.W, canvas.H)
-	}
+	assertStandardSheetScale(t, g)
 	wantCanvas := editor.Rect{
 		X: sheetPanelRect.X + 10,
 		Y: spritePanelContentY(sheetPanelRect),
@@ -1336,12 +1338,14 @@ func TestSpriteSheetRefitsWhenInterfaceTextSizeChanges(t *testing.T) {
 	setEditorLayout(defaultScreenWidth, defaultScreenHeight)
 	g := newTestGame(t, 240, 160, 10, 10)
 	g.preferences = defaultEditorPreferences()
+	g.setSheetFitAll(true)
 	for _, size := range []interfaceTextSize{textCompact, textComfort, textLarge} {
 		g.preferences.TextSize = size
 		g.applyPreferences()
 		canvas := g.sheetGridCanvas()
-		if diff(g.sheetCam.TileSizeY()*float64(g.spriteRows()), float64(canvas.H)) > 0.001 {
-			t.Fatalf("%s text left the spritesheet fitted to the old content height", size)
+		want := 8 * float64(min(canvas.W/240, canvas.H/160))
+		if g.sheetCam.TileSize() != want || g.sheetCam.TileSizeY() != want {
+			t.Fatalf("%s text left the spritesheet at the wrong scale, want %g per cell", size, want)
 		}
 	}
 	// Preferences unrelated to layout must not reset the user's sheet view.
@@ -1356,6 +1360,8 @@ func TestSpriteSheetRefitsWhenInterfaceTextSizeChanges(t *testing.T) {
 
 func TestTinySheetHonorsComfortableZoomCeiling(t *testing.T) {
 	g := newTestGame(t, 16, 16, 2, 2)
+	assertStandardSheetScale(t, g)
+	g.setSheetFitAll(true)
 	if diff(g.sheetCam.TileSize(), g.sheetCam.TileSizeY()) > 0.001 {
 		t.Fatalf("tile %gx%g, want square", g.sheetCam.TileSize(), g.sheetCam.TileSizeY())
 	}
@@ -1393,12 +1399,7 @@ func TestGraphicsAndAudioExamplesKeepTheSameNativeSheetLayout(t *testing.T) {
 			if got, want := g.spriteRows(), gbaScreenHeightTiles; got != want {
 				t.Fatalf("sprite rows = %d, want %d", got, want)
 			}
-			canvas := g.sheetGridCanvas()
-			sheetW := g.sheetCam.TileSize() * float64(g.spriteCols())
-			sheetH := g.sheetCam.TileSizeY() * float64(g.spriteRows())
-			if diff(sheetW, float64(canvas.W)) > 0.001 || diff(sheetH, float64(canvas.H)) > 0.001 {
-				t.Fatalf("native sheet %gx%g, want full canvas %dx%d", sheetW, sheetH, canvas.W, canvas.H)
-			}
+			assertStandardSheetScale(t, g)
 		})
 	}
 }

@@ -72,3 +72,38 @@ func animationFlipCallsForTest() []animationFlipCallForTest {
 		}},
 	}
 }
+
+// animationFrameFlipCallsForTest covers the same dispatch paths for explicit
+// frames. The final Value is the zero-based frame index, not elapsed time,
+// so these calls must still share one clip reflection area and pose site.
+func animationFrameFlipCallsForTest() []animationFlipCallForTest {
+	return []animationFlipCallForTest{
+		{"frame-name", func(c *Context, _ int, name Value, x, y bool, frame Value) {
+			c.AnimFrameV(name, IntVal(80), IntVal(64), frame, BoolVal(x), BoolVal(y))
+		}},
+		{"frame-name-site", func(c *Context, _ int, name Value, x, y bool, frame Value) {
+			c.AnimFrameSiteV(IntVal(0), IntVal(0), name, IntVal(80), IntVal(64), frame, BoolVal(x), BoolVal(y))
+		}},
+		{"frame-name-base", func(c *Context, _ int, name Value, x, y bool, frame Value) {
+			c.AnimFrameSiteFromBaseV(IntVal(0), IntVal(0), IntVal(4), name, IntVal(80), IntVal(64), frame, BoolVal(x), BoolVal(y))
+		}},
+		{"frame-id", func(c *Context, id int, _ Value, x, y bool, frame Value) {
+			c.AnimFrameIDV(id, IntVal(80), IntVal(64), frame, BoolVal(x), BoolVal(y))
+		}},
+		{"frame-id-site", func(c *Context, id int, _ Value, x, y bool, frame Value) {
+			c.AnimFrameIDSiteV(IntVal(0), IntVal(0), id, IntVal(80), IntVal(64), frame, BoolVal(x), BoolVal(y))
+		}},
+		{"frame-id-base", func(c *Context, id int, _ Value, x, y bool, frame Value) {
+			c.AnimFrameIDSiteFromBaseV(IntVal(0), IntVal(0), IntVal(4), id, IntVal(80), IntVal(64), frame, BoolVal(x), BoolVal(y))
+		}},
+		{"frame-static", func(c *Context, _ int, name Value, x, y bool, frame Value) {
+			c.AnimFrameStaticV(name, IntVal(80), IntVal(64), frame, BoolVal(x), BoolVal(y))
+		}},
+		{"frame-static-site", func(c *Context, _ int, name Value, x, y bool, frame Value) {
+			c.AnimFrameStaticSiteV(IntVal(0), IntVal(0), name, IntVal(80), IntVal(64), frame, BoolVal(x), BoolVal(y))
+		}},
+		{"frame-static-base", func(c *Context, _ int, name Value, x, y bool, frame Value) {
+			c.AnimFrameStaticSiteFromBaseV(IntVal(0), IntVal(0), IntVal(4), name, IntVal(80), IntVal(64), frame, BoolVal(x), BoolVal(y))
+		}},
+	}
+}

@@ -27,8 +27,11 @@ are there when you want to understand the code.
 | I want to… | Open… |
 | --- | --- |
 | Download Mtile or fix the preview | [Getting started](getting-started.md) |
+| Open a scene or room, build a ROM or look up a Lua call from the terminal | [Command examples](reference.md#command-examples) |
 | Learn movement, pickups, sound, and winning one step at a time | [Your first game](first-game.md) |
 | Learn one new feature in a small working game | [Choose one small game](small-games.md) |
+| Give an AI assistant guidance for my game | [Using mTile with an AI assistant](ai.md) |
+| Move an object and play a single room | [Map room walkthrough](map-rooms.md) |
 | Find a button or follow an artwork workflow | [Illustrated IDE guide](ide.md) |
 | Draw a pose or play a repeating animation | [Moth Study](../examples/moth-study/README.md) |
 | Start and finish a one-shot animation | [Moon Door](../examples/moon-door/README.md) |

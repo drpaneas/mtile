@@ -17,8 +17,9 @@ import (
 	runtimeapi "github.com/drpaneas/mtile/runtime"
 )
 
-// GlobalLimit is the maximum number of distinct persistent Lua names kept in
-// the generated Game state. The runtime root set has the same fixed capacity.
+// GlobalLimit is the maximum number of persistent Lua slots. The runtime
+// root set has the same fixed capacity. Scene banks count only bindings that
+// survive lowering as regular slots, since their owned native data is heapless.
 const GlobalLimit = 256
 
 // GlobalSymbol records the first source occurrence which caused a persistent
@@ -56,12 +57,26 @@ func (e *GlobalLimitError) Error() string {
 // valid 8x8 empty sheet is emitted. The build pipeline supplies the same
 // fields with real ROM data.
 type Options struct {
+	mode0TextGroups     map[*luaparser.CallExpr]int
+	mode0TextCameraZero bool
 	// Font is immutable build-selected 6x10 artwork; nil uses the ASCII-only Arcade B preset.
 	Font        *runtimeapi.Font
 	PackageName string
+	// Mode0SceneBank emits an independent scene package for a shared Mode 0 shell.
+	Mode0SceneBank bool
+	Mode0SceneIDs  map[string]int
+	// MapChunkPool is the scene group's shared, deduplicated 32x32 map chunk
+	// pool. When supplied, a streamed scene bank may emit a compact chunk index
+	// instead of its dense plane-major map. Single projects leave it nil.
+	MapChunkPool *MapChunkPool
+	// SceneBackgrounds collects BG plans whose declarations the group linker emits.
+	SceneBackgrounds *SceneBackgrounds
 	// IWRAMFunctions selects plain top-level Lua helpers for fast internal RAM.
 	// Empty preserves normal code placement. The target linker enforces capacity.
 	IWRAMFunctions []string
+	// FrameClock preserves the ordinary 30 Hz loop unless explicitly display.
+	// The display clock polls, updates and presents once per hardware scan.
+	FrameClock string
 	// DisableStableTableFields retains the fully dynamic table.field lowering.
 	// By default each static field access checks and resolves its table slot on
 	// first execution, then assumes that the table type/layout stays stable.
@@ -180,7 +195,11 @@ type Options struct {
 	PoseIndex       []runtimeapi.PoseRange
 	AnimationClips  []runtimeapi.AnimationClip
 	AnimationFrames []uint16
-	PoseParts       []runtimeapi.PosePart
+	// BGAnimClips are validated background animation clips. bganim() lowers
+	// them to static bgcopy requests, so they add no cartridge table and no
+	// runtime name lookup.
+	BGAnimClips []assetsync.FlatBGAnimClip
+	PoseParts   []runtimeapi.PosePart
 	// TileLinks draw linked shared tiles as poses or animation clips inside
 	// map(); see runtime/tilelink.go.
 	TileLinks []runtimeapi.TileLink
@@ -197,6 +216,8 @@ type Options struct {
 
 	// NativeAudio supplies the four-channel PSG asset contract.
 	NativeAudio *assetsync.NativeAudioAssets
+	// SceneNativeAudioShared validates calls against NativeAudio but binds the controller in its owner bank.
+	SceneNativeAudioShared bool
 	// DirectAudio supplies imported Maxmod tracker songs and WAV effects.
 	DirectAudio *assetsync.DirectAudioAssets
 	// Debug emits the fixed preview mailbox and runtime instrumentation. It is
@@ -221,6 +242,15 @@ type BuiltinSpec struct {
 	Results int
 }
 
+// BuiltinColorConstants is the registry of read-only Lua color names. The
+// values index the stock Aurora swatches used to resolve active-palette slots.
+var BuiltinColorConstants = map[string]int{
+	"BLACK": 0, "BLUE": 21, "PURPLE": 64, "GREEN": 45,
+	"BROWN": 35, "GREY": 8, "YELLOW": 40, "ORANGE": 37,
+	"PINK": 29, "CYAN": 18, "DARK_GREY": 4, "DARK_GREEN": 43,
+	"WHITE": 15, "MAGENTA": 27, "RED": 31, "DARK_BLUE": 23,
+}
+
 // Builtins is the Lua-to-runtime mapping table. Functions that are iterator
 // syntax (all/pairs) are included so callers can validate them consistently;
 // their ordinary expression form is rejected by the generator. Renderer
@@ -228,7 +258,8 @@ type BuiltinSpec struct {
 // BuiltinRendererCompatibility; adding a builtin requires classifying it there
 // and documenting its Mode 0/Mode 4 semantics in docs/render-modes.md.
 var Builtins = map[string]BuiltinSpec{
-	"pause":    {"PauseEnableV", 1, 1, 0},
+	"scene":    {"QueueMode0Scene", 1, 1, 0}, // Queue a VBlank cut, with black covering an oversized transfer.
+	"pause":    {"PauseEnableV", 1, 1, 0},    // Enable Start to freeze gameplay and silence cartridge audio.
 	"save_get": {"SaveGetV", 1, 1, 1}, "save_set": {"SaveSetV", 2, 2, 1},
 	"save_read": {"SaveReadV", 1, 2, 1}, "save_write": {"SaveWriteV", 1, 2, 1},
 	"save_pending": {"SavePending", 0, 0, 1},
@@ -242,19 +273,34 @@ var Builtins = map[string]BuiltinSpec{
 	// pspr accepts a numeric ID or a literal pose name resolved before renderer
 	// selection; the runtime ABI and numeric no-op semantics stay unchanged.
 	"pspr": {"PSprV", 3, 5, 0}, "anim": {"AnimV", 3, 6, 0},
-	"map":    {"MapBGAtV", 0, 8, 0},
-	"camera": {"CameraV", 0, 2, 0}, "clip": {"ClipV", 0, 4, 0}, "pal": {"PalV", 0, 3, 0},
-	"palt": {"PaltV", 0, 2, 0}, "color": {"ColorV", 0, 1, 0}, "cursor": {"CursorV", 0, 3, 0},
-	// UTF-8 print uses one selected 6x10 font: x advances 6, newline/wrap 10.
+	// animframe draws one explicit zero-based clip frame. It shares anim's
+	// clip bounds, pose draw path, and budgets; only frame selection differs.
+	"animframe": {"AnimFrameV", 4, 6, 0},
+	"map":       {"MapBGAtV", 0, 8, 0},
+	"camera":    {"CameraV", 0, 2, 0}, "clip": {"ClipV", 0, 4, 0}, "pal": {"PalV", 0, 3, 0},
+	"darkness": {"ScreenDarkness", 1, 1, 0},
+	"bgcopy":   {"BGCopy", 2, 2, 0},
+	// bganim stages one registered background clip's frame for an explicit
+	// scene tick. It lowers to the same bgcopy requests and has no runtime
+	// clip table, so its Go name is only the diagnostic/validation label.
+	"bganim":     {"BGAnim", 2, 2, 0},
+	"windowmask": {"WindowMask", 0, 2, 0},
+	"windowspan": {"WindowSpan", 3, 3, 0},
+	"palt":       {"PaltV", 0, 2, 0}, "color": {"ColorV", 0, 1, 0}, "cursor": {"CursorV", 0, 3, 0},
+	// UTF-8 print uses the selected font's horizontal advance (default 6).
+	// Glyph bitmaps remain 6x10 and newline/wrap advances 10 vertically.
 	// Arcade ASCII is the default; extended language glyphs require selection.
 	// Cursor/return values remain pixel coordinates; off-screen ink is clipped.
+	// Mode 0 scene banks use a per-scene OBJ atlas for heapless text.
 	"print": {"PrintV", 1, 4, 1},
 	"sget":  {"Sget", 2, 2, 1}, "sset": {"Sset", 3, 3, 0}, "fget": {"Fget", 1, 2, 1},
 	"fset": {"Fset", 2, 3, 0}, "mget": {"Mget", 2, 3, 1},
 	// Linked maps require provably unlinked writes in Mode 0; expanded Lua
 	// arguments retain their normal semantics in Mode 4 and unlinked maps.
 	"mset": {"Mset", 3, 4, 0},
-	"btn":  {"BtnV", 1, 2, 1}, "btnp": {"BtnpV", 1, 2, 1},
+	// Input is sampled once per generated update. The project frame clock
+	// selects that update cadence; repeated btn calls share the cached poll.
+	"btn": {"BtnV", 1, 2, 1}, "btnp": {"BtnpV", 1, 2, 1},
 	"flr": {"Flr", 1, 1, 1}, "ceil": {"Ceil", 1, 1, 1}, "abs": {"Abs", 1, 1, 1},
 	"sgn": {"Sgn", 1, 1, 1}, "min": {"Min", 2, 2, 1}, "max": {"Max", 2, 2, 1},
 	"mid": {"Mid", 3, 3, 1}, "sin": {"Sin", 1, 1, 1}, "cos": {"Cos", 1, 1, 1},
@@ -303,20 +349,21 @@ func TranspileWithReport(sourceName, source string, opts Options) (string, Rende
 	opts.Mode0Text = report.Mode0Text
 	opts.MapPlaneMask = report.MapPlaneMask
 	opts.MapDrawMask = report.MapDrawMask
-	report.NativeAudioLinked = opts.NativeAudio != nil && chunkUsesNativeAudio(chunk)
+	report.NativeAudioLinked = opts.NativeAudio != nil && !opts.SceneNativeAudioShared && chunkUsesNativeAudio(chunk)
 	report.PCMAudioLinked = opts.DirectAudio != nil && (chunkCallsBuiltin(chunk, "sample") || chunkCallsBuiltin(chunk, "pcm_music"))
-	if planeCells, ok := checkedProduct(opts.MapW, opts.MapH); ok {
-		if retainedCells, ok := checkedProduct(planeCells, mapMaskCount(report.MapPlaneMask)); ok {
-			report.MapStreaming = retainedCells > assetsync.MapStreamingThresholdCells
-		}
-	}
 	generated, metadata, err := generateWithMetadata(chunk, opts)
 	report.HeapLinked = metadata.heapLinked
 	report.SheetReadOnly = metadata.sheetReadOnly
 	report.MapRasterDisabled = metadata.mapRasterDisabled
+	report.MapStreaming = metadata.mapStreaming
 	report.StaticStrings = metadata.staticStrings
 	report.Mode0TextKeys = metadata.mode0TextKeys
 	report.Mode0PoseUnused = metadata.mode0PoseUnused
+	report.SceneSpriteCount = metadata.sceneSpriteCount
+	report.SceneFlagsReadOnly = metadata.sceneFlagsReadOnly
+	report.ScenePoseStageWords = metadata.scenePoseStageWords
+	report.SceneBGTileCount = metadata.sceneBGTileCount
+	report.SceneMapPooled = metadata.sceneMapPooled
 	return generated, report, err
 }
 
@@ -324,19 +371,39 @@ func TranspileWithReport(sourceName, source string, opts Options) (string, Rende
 // used by code generation without requiring assets, renderer selection, or a
 // TinyGo toolchain. It is used by the editor for project-wide source feedback.
 func AnalyzeGlobals(sourceName, source string) (GlobalReport, error) {
+	return analyzeGlobals(sourceName, source, false)
+}
+
+// AnalyzeSceneGlobals reports the persistent Lua slot budget for a native scene.
+func AnalyzeSceneGlobals(sourceName, source string) (GlobalReport, error) {
+	return analyzeGlobals(sourceName, source, true)
+}
+
+func analyzeGlobals(sourceName, source string, sceneBank bool) (GlobalReport, error) {
 	chunk, err := luaparser.ParseString(sourceName, source)
 	if err != nil {
 		return GlobalReport{Limit: GlobalLimit}, err
 	}
-	return AnalyzeChunkGlobals(chunk)
+	return analyzeChunkGlobals(chunk, sceneBank)
 }
 
 // AnalyzeChunkGlobals is the parsed-AST form of AnalyzeGlobals.
 func AnalyzeChunkGlobals(chunk *luaparser.Chunk) (GlobalReport, error) {
+	return analyzeChunkGlobals(chunk, false)
+}
+
+func analyzeChunkGlobals(chunk *luaparser.Chunk, sceneBank bool) (GlobalReport, error) {
 	if chunk == nil {
 		return GlobalReport{Limit: GlobalLimit}, errors.New("transpiler: nil chunk")
 	}
-	g := newGenerator(chunk, Options{})
+	// Source-only analysis has no project assets. Use the reference indices
+	// for its binding and slot checks; builds resolve the actual palette.
+	restore, err := lowerConstants(chunk, nil)
+	defer restore()
+	if err != nil {
+		return GlobalReport{Limit: GlobalLimit}, err
+	}
+	g := newGenerator(chunk, Options{Mode0SceneBank: sceneBank})
 	if err := g.discoverFunctions(); err != nil {
 		return g.globalReport(), err
 	}
@@ -350,6 +417,9 @@ func AnalyzeChunkGlobals(chunk *luaparser.Chunk) (GlobalReport, error) {
 		return g.globalReport(), err
 	}
 	g.discoverGlobals()
+	if sceneBank {
+		g.analyzeGlobalStorage()
+	}
 	report := g.globalReport()
 	if report.Count > report.Limit {
 		return report, &GlobalLimitError{Report: report}
@@ -364,15 +434,22 @@ func Generate(chunk *luaparser.Chunk, opts Options) (string, error) {
 }
 
 type generationMetadata struct {
-	heapLinked        bool
-	sheetReadOnly     bool
-	mapRasterDisabled bool
-	staticStrings     int
-	mode0TextKeys     []uint16
-	mode0PoseUnused   bool
+	mapStreaming                                            bool
+	heapLinked                                              bool
+	sheetReadOnly                                           bool
+	mapRasterDisabled                                       bool
+	staticStrings                                           int
+	mode0TextKeys                                           []uint32
+	sceneSpriteCount, scenePoseStageWords, sceneBGTileCount int
+	sceneFlagsReadOnly                                      bool
+	sceneMapPooled                                          bool
+	mode0PoseUnused                                         bool
 }
 
 func generateWithMetadata(chunk *luaparser.Chunk, opts Options) (string, generationMetadata, error) {
+	if opts.Mode0SceneBank && opts.Renderer != RendererMode0 {
+		return "", generationMetadata{}, errors.New("transpiler: scene banks require forced Mode 0")
+	}
 	if opts.Font != nil {
 		var c runtimeapi.Context
 		if !c.SetFont(opts.Font) {
@@ -381,6 +458,11 @@ func generateWithMetadata(chunk *luaparser.Chunk, opts Options) (string, generat
 	}
 	if chunk == nil {
 		return "", generationMetadata{}, errors.New("transpiler: nil chunk")
+	}
+	restoreConstants, err := lowerConstants(chunk, opts.Palette)
+	defer restoreConstants()
+	if err != nil {
+		return "", generationMetadata{}, err
 	}
 	_, restore, err := lowerPoseNames(chunk, opts)
 	defer restore()
@@ -408,6 +490,9 @@ func generateWithMetadata(chunk *luaparser.Chunk, opts Options) (string, generat
 		opts.MapPlaneMask = report.MapPlaneMask
 		opts.MapDrawMask = report.MapDrawMask
 	} else {
+		if err := validateSceneCalls(chunk, opts); err != nil {
+			return "", generationMetadata{}, err
+		}
 		plan, err := validateMapContract(chunk, opts)
 		if err != nil {
 			return "", generationMetadata{}, err
@@ -419,6 +504,9 @@ func generateWithMetadata(chunk *luaparser.Chunk, opts Options) (string, generat
 	if err := g.prepare(); err != nil {
 		return "", generationMetadata{}, err
 	}
+	if err := g.validateSceneBank(); err != nil {
+		return "", generationMetadata{}, err
+	}
 	source := g.render()
 	if g.err != nil {
 		return "", generationMetadata{}, g.err
@@ -426,11 +514,24 @@ func generateWithMetadata(chunk *luaparser.Chunk, opts Options) (string, generat
 	if err := g.validateTransitiveRootBudget(); err != nil {
 		return "", generationMetadata{}, err
 	}
-	return source, generationMetadata{
-		heapLinked: g.heapEnabled, sheetReadOnly: !g.sheetMutable, mapRasterDisabled: !g.mapRasterEligible(),
-		staticStrings: len(g.statics), mode0TextKeys: g.mode0TextKeys,
-		mode0PoseUnused: g.opts.Renderer == RendererMode0 && len(g.psprPlan) == 0 && g.poseOBJResident == nil,
-	}, nil
+	metadata := generationMetadata{
+		mapStreaming:      g.opts.MapStreaming,
+		heapLinked:        g.heapEnabled,
+		sheetReadOnly:     !g.sheetMutable,
+		mapRasterDisabled: !g.mapRasterEligible(),
+		staticStrings:     len(g.statics),
+		mode0TextKeys:     g.mode0TextKeys,
+		mode0PoseUnused:   g.opts.Renderer == RendererMode0 && len(g.psprPlan) == 0 && g.poseOBJResident == nil,
+	}
+	if opts.Mode0SceneBank {
+		_, tiles := g.poseOBJStageWindow()
+		metadata.sceneSpriteCount = g.spriteN
+		metadata.sceneFlagsReadOnly = !g.flagsMutable
+		metadata.scenePoseStageWords = tiles * 16
+		metadata.sceneBGTileCount = g.sceneBGTileCount
+		metadata.sceneMapPooled = len(g.mapChunkIndex) != 0
+	}
+	return source, metadata, nil
 }
 
 func newGenerator(chunk *luaparser.Chunk, opts Options) *generator {
@@ -529,8 +630,9 @@ type localScope struct {
 }
 
 type generator struct {
-	chunk *luaparser.Chunk
-	opts  Options
+	sceneBGTileCount int
+	chunk            *luaparser.Chunk
+	opts             Options
 
 	funcs    map[string]*functionInfo
 	funcList []*functionInfo
@@ -570,6 +672,7 @@ type generator struct {
 	pending          []string
 	spriteN          int
 	sheetMutable     bool
+	flagsMutable     bool
 	sheetCompact     []byte
 	sheetIndex       []uint16
 	sheetSolid       []uint16
@@ -578,15 +681,22 @@ type generator struct {
 	objSheetIndex    []uint32
 	psprPlan         map[*luaparser.CallExpr]mode0PsprAllocation
 	// tileLinkPlan holds each map() call's Mode 0 linked-object allocation.
-	tileLinkPlan    map[*luaparser.CallExpr]mode0PsprAllocation
-	poseOBJIndex    []runtimeapi.PoseOBJRange
-	poseOBJParts    []runtimeapi.PoseOBJ
-	poseOBJTiles    []uint16
-	poseOBJResident *mode0ResidentPosePlan
-	packedMap       [4]packedMapPlane
-	mapCompact      []uint16
-	mode0TextKeys   []uint16
-	mode0TextTiles  []uint32
+	tileLinkPlan            map[*luaparser.CallExpr]mode0PsprAllocation
+	poseOBJIndex            []runtimeapi.PoseOBJRange
+	poseOBJParts            []runtimeapi.PoseOBJ
+	poseOBJTiles            []uint16
+	poseOBJResident         *mode0ResidentPosePlan
+	packedMap               [4]packedMapPlane
+	mapCompact              []uint16
+	mapChunkIndex           []uint16
+	mode0TextKeys           []uint32
+	sceneGlyphCodes         map[uint32]uint16
+	sceneTextRuns           [][]uint16
+	mode0TextTiles          []uint32
+	mode0TextPalettes       []uint8
+	mode0TextBufferWords    int
+	mode0TextRows           []uint32
+	mode0TextObjectPalettes []uint8
 
 	nativeAudioEnabled bool
 	nativeAudioDecl    string
@@ -728,7 +838,7 @@ func (g *generator) prepare() error {
 			return fmt.Errorf("transpiler: native audio: %w", err)
 		}
 		g.opts.NativeAudio.Library = library
-		g.nativeAudioEnabled = chunkUsesNativeAudio(g.chunk)
+		g.nativeAudioEnabled = !g.opts.SceneNativeAudioShared && chunkUsesNativeAudio(g.chunk)
 		if g.nativeAudioEnabled {
 			g.nativeAudioDecl, err = assetsync.NativeAudioGoDeclarations(library)
 			if err != nil {
@@ -750,6 +860,16 @@ func (g *generator) prepare() error {
 		return err
 	}
 	g.opts.MapStreaming = len(g.mapCompact) > assetsync.MapStreamingThresholdCells
+	// All scene banks share one map cache. A small read-only map can
+	// use it too. A compact writer must keep its unrestricted mset
+	// semantics, which the fixed-capacity streamed edit overlay cannot offer.
+	if g.opts.Mode0SceneBank && !g.opts.MapStreaming && len(g.mapCompact) > 0 {
+		if call := firstChunkBuiltin(g.chunk, "mset"); call != nil {
+			return mode0CallError(call, "M0_SCENE_ASSETS", fmt.Sprintf("mset() in a scene group requires more than %d retained map cells", assetsync.MapStreamingThresholdCells))
+		}
+		g.opts.MapStreaming = true
+	}
+	g.mapChunkIndex = g.planSharedMapChunks()
 	for _, info := range g.funcList {
 		info.returnKinds = make([]monoKind, info.returnN)
 	}
@@ -761,7 +881,11 @@ func (g *generator) prepare() error {
 		}
 		atlas := buildMode0TextAtlasForSource(g.chunk, draw.decl, g.opts)
 		g.mode0TextKeys, g.mode0TextTiles = atlas.keys, atlas.tiles
-		runtimeapi.OverlayMode0TextSheetWithFont(g.opts.Sheet, g.opts.SheetW, g.opts.SheetH, atlas.keys, g.opts.Font)
+		// Scene banks own a separate OBJ atlas. BG cells 480..511 are
+		// ordinary authored tiles in those banks.
+		if !g.opts.Mode0SceneBank {
+			runtimeapi.OverlayMode0TextSheetWithFont(g.opts.Sheet, g.opts.SheetW, g.opts.SheetH, atlas.keys, g.opts.Font)
+		}
 	}
 	if !g.sheetMutable {
 		g.compactSheet()
@@ -782,8 +906,16 @@ func (g *generator) prepare() error {
 						g.tileLinkPlan[op.tileLinkMap] = g.psprPlan[op.call]
 					}
 				}
+				g.opts = mode0TextOptions(g.chunk, ops, g.opts)
 				g.poseOBJResident = planMode0ResidentPoses(g.chunk, ops, g.opts)
 				if g.poseOBJResident != nil {
+					if len(g.poseOBJResident.textPalettes) > 0 {
+						g.mode0TextBufferWords = mode0PackedTextTiles(ops, g.opts) * 16
+						g.mode0TextPalettes = make([]uint8, 256)
+						for i, key := range g.mode0TextKeys {
+							g.mode0TextPalettes[byte(key)] = g.poseOBJResident.textPalettes[i]
+						}
+					}
 					g.poseOBJIndex, g.poseOBJParts = g.poseOBJResident.index, g.poseOBJResident.parts
 					if len(g.poseOBJResident.palettes) != 0 {
 						// The immutable packed bank supplies every reachable pose.
@@ -794,26 +926,41 @@ func (g *generator) prepare() error {
 				} else {
 					g.preparePoseOBJPlans()
 				}
+				if g.poseOBJResident == nil && mode0PackedText(ops, g.opts) {
+					palettes, slots, ok := mode0TextPaletteSlots(g.mode0TextKeys, nil)
+					if !ok {
+						return fmt.Errorf("transpiler: Mode 0 text palette allocation failed")
+					}
+					g.mode0TextObjectPalettes = palettes
+					g.mode0TextBufferWords = mode0PackedTextTiles(ops, g.opts) * 16
+					g.mode0TextPalettes = make([]uint8, 256)
+					for i, key := range g.mode0TextKeys {
+						g.mode0TextPalettes[byte(key)] = slots[i]
+					}
+				}
 			}
 		}
 	}
+	if g.mode0TextBufferWords > 0 {
+		g.mode0TextRows = runtimeapi.BuildMode0TextRows(g.opts.Font, g.mode0TextKeys, g.mode0TextPalettes)
+	}
+
 	for _, info := range g.funcList {
 		if (info.key == "_init" || info.key == "_update" || info.key == "_draw") && len(info.params) != 0 {
 			return fmt.Errorf("transpiler: %s callback must not have parameters", info.key)
 		}
 	}
 	g.discoverGlobals()
-	g.analyzeNumericArrays()
-	g.analyzeMonomorphicNumbers(false)
-	g.analyzeNumericConstants()
-	g.analyzeNumericRecords()
+	g.analyzeGlobalStorage()
 	g.analyzeNoAllocFunctions()
 	g.analyzeMonomorphicFunctions()
 	g.refineMonomorphicFieldSignatures()
 	g.analyzeLoopTableReservations()
 	g.heapEnabled = g.opts.DisableHeapElision || g.requiresHeap()
 	if len(g.globals) > GlobalLimit {
-		return &GlobalLimitError{Report: g.globalReport()}
+		if report := g.globalReport(); report.Count > report.Limit {
+			return &GlobalLimitError{Report: report}
+		}
 	}
 	// Collect strings after globals/functions have been discovered. Field
 	// names are static strings too, so table field access never allocates.

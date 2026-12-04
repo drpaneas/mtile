@@ -53,7 +53,7 @@ func (v *pauseVideo) present() {
 	if v.dirty || !v.shown {
 		hw.CopyWordsToVRAM32DMA(v.pixels[:], pauseTileAddress, len(v.pixels))
 	}
-	hw.SetReg16(hw.DISPCNT, v.display&^0x80|0x1040)
+	hw.SetReg16(hw.DISPCNT, v.display&^0x2080|0x1040)
 	v.shown, v.dirty = true, false
 }
 

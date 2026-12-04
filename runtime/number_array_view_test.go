@@ -28,6 +28,18 @@ func TestNumberArrayViewMatchesCheckedAccessAndAliasing(t *testing.T) {
 				writeU16(data, 2, 0)
 				view := c.BorrowNumberArray(array)
 				alias := c.BorrowNumberArray(array)
+				words := c.BorrowNumberArrayWords(array)
+				if shift == 0 && length > 0 && littleEndianNumberWords {
+					if len(words) != length {
+						t.Fatal("aligned word borrow lost array length")
+					}
+					words[0] = 0x12345678
+					if view.Get(1) != words[0] || alias.Get(1) != words[0] {
+						t.Fatal("word writes did not reach the original heap object")
+					}
+				} else if words != nil {
+					t.Fatal("unaligned/empty/portable object exposed native words")
+				}
 				maxInt := int(^uint(0) >> 1)
 				for _, index := range []int{-maxInt - 1, -maxInt, -1, 0, 1, length / 2, length, length + 1, maxInt} {
 					for _, value := range []Number{0, 1, -1, Number(-2147483648), Number(2147483647), 0x12345678} {
@@ -82,6 +94,9 @@ func TestNumberArrayViewPreservesInvalidObjectErrors(t *testing.T) {
 				c.heap.terminal = HeapOOM
 			}
 			view := c.BorrowNumberArray(array)
+			if c.BorrowNumberArrayWords(array) != nil {
+				t.Fatal("invalid object exposed native storage")
+			}
 			for _, index := range []int{-1, 0, 1, 4} {
 				if got, want := view.Get(index), c.NumberArrayGet(array, index); got != want {
 					t.Fatalf("index%d value%d want%d", index, got, want)
@@ -106,9 +121,13 @@ func TestNumberArrayViewReborrowsAfterCollection(t *testing.T) {
 		// A borrow ends before each collection. The compiler's loop effect
 		// proof is responsible for this boundary; retain the rooted handle.
 		view := c.BorrowNumberArray(f.slots[0])
+		words := c.BorrowNumberArrayWords(f.slots[0])
 		for i := 1; i <= 3; i++ {
 			if pass != 0 && view.Get(i) != Number((pass-1)*10+i) {
 				t.Fatal("reborrow did not follow relocated array")
+			}
+			if len(words) != 0 && words[i-1] != view.Get(i) {
+				t.Fatal("native reborrow did not follow relocated storage")
 			}
 			if err := view.Set(i, Number(pass*10+i)); err != HeapOK {
 				t.Fatal(err)

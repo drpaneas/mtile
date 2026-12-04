@@ -596,3 +596,8 @@ func (g *generator) numericArrayIndex(expr *luaparser.IndexExpr) (string, *numer
 	info := g.numericArrays[base.Name]
 	return base.Name, info, info != nil
 }
+
+// Native scene banks can hold proven private numeric arrays directly in Game.
+func (g *generator) sceneNumberArray(info *numericArrayInfo) bool {
+	return g.opts.Mode0SceneBank && info != nil
+}

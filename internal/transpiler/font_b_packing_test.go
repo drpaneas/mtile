@@ -17,19 +17,12 @@ func TestFontBShortGlyphsKeep32PairCapacity(t *testing.T) {
 		t.Fatalf("short glyph capacity regressed: %v", err)
 	}
 }
-func TestFontBTallGlyphsKeepBounded16PairCapacity(t *testing.T) {
+func TestFontBTallGlyphsGrowPastLegacy16PairCapacity(t *testing.T) {
 	for _, n := range []int{16, 17} {
-		source := "function _draw() cls() "
-		for color := 1; color <= n; color++ {
-			source += fmt.Sprintf("print(\"g\",0,0,%d) ", color)
-		}
-		source += "end"
+		source := strings.ReplaceAll(mode0TextColorCalls(n), `"A"`, `"g"`)
 		_, _, err := TranspileWithReport("tall-b.lua", source, Options{Renderer: RendererMode0, SheetW: 8, SheetH: 8})
-		if n == 16 && err != nil {
+		if err != nil {
 			t.Fatal(err)
-		}
-		if n == 17 && (err == nil || !strings.Contains(err.Error(), "M0_OBJ_BUDGET")) {
-			t.Fatalf("unbounded tall bank: %v", err)
 		}
 	}
 }

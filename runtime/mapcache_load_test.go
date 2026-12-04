@@ -71,6 +71,10 @@ func TestStreamingChunkLoadMatchesPerCellReference(t *testing.T) {
 		}
 	}
 	check("ROM only")
+	// One HUD-like change must survive eviction without affecting other planes
+	// or chunks. This is the common narrow-edit scrolling workload.
+	c.MsetLayer(2, 17, 0, 0)
+	check("one edit on a different plane")
 	// Edits on every layer, including zero values, chunk seams, and map edges.
 	for _, edit := range []struct{ layer, x, y, id int }{
 		{0, 0, 0, 0}, {0, 31, 0, 3}, {0, 32, 0, 2}, {1, 69, 44, 0},

@@ -31,6 +31,25 @@ func (c *Context) BorrowNumberArray(array Value) NumberArrayView {
 	return NumberArrayView{data: data}
 }
 
+// BorrowNumberArrayWords is the narrow native-word borrow for compiler-proven
+// bounded loops. It avoids constructing the larger portable view on the hot
+// path. Callers must guard the returned length and use BorrowNumberArray's
+// checked methods as a fallback. The same non-allocating lifetime rules apply.
+//
+//go:noinline
+//go:section .iwram
+func (c *Context) BorrowNumberArrayWords(array Value) []Number {
+	data, length, err := c.numberArrayData(array)
+	if err != HeapOK || length == 0 || !littleEndianNumberWords {
+		return nil
+	}
+	data = data[numberArrayHeader : numberArrayHeader+length*4]
+	if uintptr(unsafe.Pointer(&data[0]))&3 != 0 {
+		return nil
+	}
+	return unsafe.Slice((*Number)(unsafe.Pointer(&data[0])), length)
+}
+
 func (v *NumberArrayView) Get(index int) Number {
 	index--
 	if v.words != nil {

@@ -1,6 +1,6 @@
 package runtime
 
-// Print renders the selected 6x10 monochrome font. Its fixed cell divides the
+// Print renders the selected 6x10 monochrome font. The default advance divides the
 // native 240x160 display into 40 columns and 16 rows. Unicode comes from the
 // selected project font; controls retain their byte parameters and wrap uses
 // the current clip rectangle. Pixels outside the screen/clip are discarded.
@@ -139,6 +139,7 @@ func (c *Context) printSeq(s string, b []byte, x, y int, value byte, autoNewline
 	hasBackground := false
 	terminated := false
 	rightMost := sx
+	advance := c.font.CharAdvance()
 	n := printSeqLen(s, b)
 	for i := 0; i < n; i++ {
 		ch, size := printSeqRune(s, b, i)
@@ -156,7 +157,7 @@ func (c *Context) printSeq(s string, b []byte, x, y int, value byte, autoNewline
 			repeated, size := printSeqRune(s, b, i+2)
 			i += 1 + size
 			for repeat := 0; repeat < count; repeat++ {
-				c.printGlyph(repeated, &sx, &sy, left, value, background, hasBackground)
+				c.printGlyph(repeated, &sx, &sy, left, advance, value, background, hasBackground)
 				if sx > rightMost {
 					rightMost = sx
 				}
@@ -189,7 +190,7 @@ func (c *Context) printSeq(s string, b []byte, x, y int, value byte, autoNewline
 			}
 			continue
 		case 8:
-			sx -= glyphW
+			sx -= advance
 			if sx < left {
 				sx = left
 			}
@@ -199,7 +200,7 @@ func (c *Context) printSeq(s string, b []byte, x, y int, value byte, autoNewline
 			if rel < 0 {
 				rel = 0
 			}
-			sx = left + (rel/(glyphW*4)+1)*glyphW*4
+			sx = left + (rel/(advance*4)+1)*advance*4
 			continue
 		case '\n':
 			sx = left
@@ -218,7 +219,7 @@ func (c *Context) printSeq(s string, b []byte, x, y int, value byte, autoNewline
 		case 6, 7, 11, 14, 15:
 			continue
 		default:
-			c.printGlyph(ch, &sx, &sy, left, value, background, hasBackground)
+			c.printGlyph(ch, &sx, &sy, left, advance, value, background, hasBackground)
 			if sx > rightMost {
 				rightMost = sx
 			}
@@ -241,26 +242,26 @@ func (c *Context) printSeq(s string, b []byte, x, y int, value byte, autoNewline
 	return rightMost + c.camX
 }
 
-func (c *Context) printGlyph(ch rune, sx, sy *int, left int, value, background byte, hasBackground bool) {
-	if *sx+glyphW > c.clipX1 && *sx > left {
+func (c *Context) printGlyph(ch rune, sx, sy *int, left, advance int, value, background byte, hasBackground bool) {
+	if *sx+advance > c.clipX1 && *sx > left {
 		*sx = left
 		*sy += glyphH
 	}
 	if hasBackground {
-		if *sx >= c.clipX0 && *sx+glyphW <= c.clipX1 && *sy >= c.clipY0 && *sy+glyphH <= c.clipY1 {
+		if *sx >= c.clipX0 && *sx+advance <= c.clipX1 && *sy >= c.clipY0 && *sy+glyphH <= c.clipY1 {
 			for row := 0; row < glyphH; row++ {
-				c.fillRow(*sy+row, *sx, *sx+glyphW-1, background)
+				c.fillRow(*sy+row, *sx, *sx+advance-1, background)
 			}
 		} else {
 			for row := 0; row < glyphH; row++ {
-				for col := 0; col < glyphW; col++ {
+				for col := 0; col < advance; col++ {
 					c.plotClipped(*sx+col, *sy+row, background)
 				}
 			}
 		}
 	}
 	c.drawGlyph(ch, *sx, *sy, value)
-	*sx += glyphW
+	*sx += advance
 }
 
 // drawGlyph executes from IWRAM: HUD text redraws every frame, and a full

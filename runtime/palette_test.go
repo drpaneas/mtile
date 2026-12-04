@@ -60,6 +60,54 @@ func TestPaletteResetRestoresDefaultTransparency(t *testing.T) {
 	}
 }
 
+func TestPaletteShadeComposesAfterRemapAndKeepsSource(t *testing.T) {
+	requireSoftwareFramebuffer(t)
+	hw.ResetForTest()
+	var c Context
+	var colors [256]uint16
+	colors[8] = 31 | 3<<5 | 20<<10
+	c.LoadPalette(&colors)
+	c.Pal(4, 8, 1)
+	c.PaltColor(4, true)
+	c.PalShade(-4)
+	c.ApplyDisplayPalette()
+	if got := hw.ReadPaletteRAM16(4); got != 27|16<<10 {
+		t.Fatalf("shaded RGB555 color = %#x", got)
+	}
+	c.PalShade(-4)
+	if c.paletteDirty || !c.transp[4] || c.PaletteEntry(8) != colors[8] {
+		t.Fatal("same shade dirtied the palette or changed a source identity")
+	}
+	c.PalShade(40)
+	c.ApplyDisplayPalette()
+	if got := hw.ReadPaletteRAM16(4); got != 32767 {
+		t.Fatalf("positive saturation = %#x", got)
+	}
+	c.PalShade(0)
+	c.ApplyDisplayPalette()
+	if got := hw.ReadPaletteRAM16(4); got != colors[8] {
+		t.Fatalf("reset color = %#x, want %#x", got, colors[8])
+	}
+}
+
+func TestPaletteRGBUpdatesDisplayAliasesOnlyForThatSlot(t *testing.T) {
+	requireSoftwareFramebuffer(t)
+	hw.ResetForTest()
+	var c Context
+	var colors [256]uint16
+	colors[8], colors[9] = 31, 31<<5
+	c.LoadPalette(&colors)
+	c.Pal(4, 8, 1)
+	c.PaltColor(4, true)
+	c.PalRGB(8, 31<<10)
+	c.PalRGB(9, 32768)
+	c.ApplyDisplayPalette()
+	if hw.ReadPaletteRAM16(4) != 31<<10 || hw.ReadPaletteRAM16(8) != 31<<10 ||
+		hw.ReadPaletteRAM16(9) != 31<<5 || !c.transp[4] {
+		t.Fatal("palette slot replacement changed a neighboring color or transparency")
+	}
+}
+
 func TestPaltResetRestoresOnlyColorZero(t *testing.T) {
 	t.Parallel()
 	var c Context

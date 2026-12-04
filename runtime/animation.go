@@ -97,6 +97,27 @@ func (c *Context) animationPoseID(id int, elapsed Value) int {
 	return int(c.cart.AnimationFrames[uint64(clip.Start)+frame])
 }
 
+// animationPoseFrameID selects an explicit zero-based frame of a clip. The
+// index is independent of the clip's FPS, loop flag, and every clock: a
+// fractional, negative, out-of-range or non-numeric frame selects no pose.
+func (c *Context) animationPoseFrameID(id int, frame Value) int {
+	if c == nil || c.cart == nil || id < 0 || id >= len(c.cart.AnimationClips) {
+		return -1
+	}
+	clip := c.cart.AnimationClips[id]
+	if clip.Count == 0 || uint64(clip.Start)+uint64(clip.Count) > uint64(len(c.cart.AnimationFrames)) {
+		return -1
+	}
+	if frame.Kind != KindNumber || frame.Num < 0 || frame.Num&(One-1) != 0 {
+		return -1
+	}
+	index := uint64(frame.Num >> 16)
+	if index >= uint64(clip.Count) {
+		return -1
+	}
+	return int(c.cart.AnimationFrames[uint64(clip.Start)+index])
+}
+
 func (c *Context) AnimV(name, x, y, flipX, flipY, elapsed Value) {
 	c.animSite(0, 0, c.animationClip(name), x.Int(), y.Int(), flipX.IsTrue(), flipY.IsTrue(), elapsed)
 }
@@ -137,8 +158,64 @@ func (c *Context) AnimStaticSiteFromBaseV(base, windowBase, stride, name, x, y, 
 	c.animSiteFromBase(base.Int(), windowBase.Int(), stride.Int(), c.animationClipStatic(name), x.Int(), y.Int(), flipX.IsTrue(), flipY.IsTrue(), elapsed)
 }
 
+// AnimFrame* draw one explicit clip frame. They share every clip lookup,
+// reflection area, draw path, and site allocation with Anim*; only frame
+// selection differs, so a clip cannot animate differently between them.
+func (c *Context) AnimFrameV(name, x, y, frame, flipX, flipY Value) {
+	clipID := c.animationClip(name)
+	c.animDrawSite(0, 0, clipID, c.animationPoseFrameID(clipID, frame), x.Int(), y.Int(), flipX.IsTrue(), flipY.IsTrue())
+}
+
+func (c *Context) AnimFrameSiteV(site, windowBase, name, x, y, frame, flipX, flipY Value) {
+	clipID := c.animationClip(name)
+	c.animDrawSite(site.Int(), windowBase.Int(), clipID, c.animationPoseFrameID(clipID, frame), x.Int(), y.Int(), flipX.IsTrue(), flipY.IsTrue())
+}
+
+func (c *Context) AnimFrameSiteFromBaseV(base, windowBase, stride, name, x, y, frame, flipX, flipY Value) {
+	clipID := c.animationClip(name)
+	c.animFrameSiteFromBase(base.Int(), windowBase.Int(), stride.Int(), clipID, frame, x.Int(), y.Int(), flipX.IsTrue(), flipY.IsTrue())
+}
+
+func (c *Context) AnimFrameIDV(id int, x, y, frame, flipX, flipY Value) {
+	c.animDrawSite(0, 0, id, c.animationPoseFrameID(id, frame), x.Int(), y.Int(), flipX.IsTrue(), flipY.IsTrue())
+}
+
+func (c *Context) AnimFrameIDSiteV(site, windowBase Value, id int, x, y, frame, flipX, flipY Value) {
+	c.animDrawSite(site.Int(), windowBase.Int(), id, c.animationPoseFrameID(id, frame), x.Int(), y.Int(), flipX.IsTrue(), flipY.IsTrue())
+}
+
+func (c *Context) AnimFrameIDSiteFromBaseV(base, windowBase, stride Value, id int, x, y, frame, flipX, flipY Value) {
+	c.animFrameSiteFromBase(base.Int(), windowBase.Int(), stride.Int(), id, frame, x.Int(), y.Int(), flipX.IsTrue(), flipY.IsTrue())
+}
+
+func (c *Context) AnimFrameStaticV(name, x, y, frame, flipX, flipY Value) {
+	clipID := c.animationClipStatic(name)
+	c.animDrawSite(0, 0, clipID, c.animationPoseFrameID(clipID, frame), x.Int(), y.Int(), flipX.IsTrue(), flipY.IsTrue())
+}
+
+func (c *Context) AnimFrameStaticSiteV(site, windowBase, name, x, y, frame, flipX, flipY Value) {
+	clipID := c.animationClipStatic(name)
+	c.animDrawSite(site.Int(), windowBase.Int(), clipID, c.animationPoseFrameID(clipID, frame), x.Int(), y.Int(), flipX.IsTrue(), flipY.IsTrue())
+}
+
+func (c *Context) AnimFrameStaticSiteFromBaseV(base, windowBase, stride, name, x, y, frame, flipX, flipY Value) {
+	clipID := c.animationClipStatic(name)
+	c.animFrameSiteFromBase(base.Int(), windowBase.Int(), stride.Int(), clipID, frame, x.Int(), y.Int(), flipX.IsTrue(), flipY.IsTrue())
+}
+
+func (c *Context) animFrameSiteFromBase(base, windowBase, stride, clipID int, frame Value, x, y int, flipX, flipY bool) {
+	site := c.TakePSprSite(base)
+	window := windowBase + (site-base)*stride
+	c.animDrawSite(site, window, clipID, c.animationPoseFrameID(clipID, frame), x, y, flipX, flipY)
+}
+
 func (c *Context) animSite(site, windowBase, clipID, x, y int, flipX, flipY bool, elapsed Value) {
-	poseID := c.animationPoseID(clipID, elapsed)
+	c.animDrawSite(site, windowBase, clipID, c.animationPoseID(clipID, elapsed), x, y, flipX, flipY)
+}
+
+// animDrawSite is the single clip draw path. Frame selection happens before
+// it, so every entry point shares the same reflection area and pose site.
+func (c *Context) animDrawSite(site, windowBase, clipID, poseID, x, y int, flipX, flipY bool) {
 	if poseID >= 0 && (flipX || flipY) {
 		clip := &c.cart.AnimationClips[clipID]
 		if flipX {

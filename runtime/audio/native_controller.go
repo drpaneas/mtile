@@ -250,7 +250,7 @@ func validateNativeLibraryIndexed(l Library, sounds *nativeSoundIndex) bool {
 				return false
 			}
 			if id >= 0 {
-				clip := findClipInOnly(l.Clips, uint8(id))
+				clip, _ := findClipIn(l.Clips, uint8(id))
 				if clip == nil || clip.Kind != SoundKind(channel) || clip.LengthTicks > part.LengthTicks {
 					return false
 				}
@@ -291,17 +291,27 @@ func findSoundIn(sounds []Sound, id uint8) *Sound {
 }
 
 func findClipIn(clips []Clip, id uint8) (*Clip, int16) {
-	for i := range clips {
-		if clips[i].ID == id {
-			return &clips[i], int16(i)
-		}
+	i := findClipIndex(clips, id)
+	if i < 0 {
+		return nil, i
 	}
-	return nil, -1
+	return &clips[i], i
 }
 
-func findClipInOnly(clips []Clip, id uint8) *Clip {
-	clip, _ := findClipIn(clips, id)
-	return clip
+// A part change can select four clips in one interrupt. Dense libraries
+// need no scan or extra RAM. Keep this lookup out of the IWRAM IRQ handler.
+//
+//go:noinline
+func findClipIndex(clips []Clip, id uint8) int16 {
+	if int(id) < len(clips) && clips[id].ID == id {
+		return int16(id)
+	}
+	for i := range clips {
+		if clips[i].ID == id {
+			return int16(i)
+		}
+	}
+	return -1
 }
 
 func findPartIn(parts []Part, id uint8) *Part {
@@ -314,6 +324,9 @@ func findPartIn(parts []Part, id uint8) *Part {
 }
 
 func findPartIndex(parts []Part, id uint8) int16 {
+	if int(id) < len(parts) && parts[id].ID == id {
+		return int16(id)
+	}
 	for i := range parts {
 		if parts[i].ID == id {
 			return int16(i)
@@ -443,6 +456,9 @@ func (c *Controller) Stop() {
 }
 
 func (c *Controller) serviceCommit() {
+	if hw.SoundOutputPaused() {
+		return
+	}
 	cycleStart := hw.ReadFrameCycleCounter()
 	c.serviceCalls++
 	c.applyCommands()
@@ -683,8 +699,7 @@ func (c *Controller) enterPart(id uint8) bool {
 		c.clipIndex[channel] = -1
 		c.clipCursor[channel] = 0
 		if part.PSGClips[channel] >= 0 {
-			_, clipIndex := findClipIn(c.library.Clips, uint8(part.PSGClips[channel]))
-			c.clipIndex[channel] = clipIndex
+			c.clipIndex[channel] = findClipIndex(c.library.Clips, uint8(part.PSGClips[channel]))
 			// A part boundary is the documented point where the song reclaims
 			// assigned hardware channels from SFX or direct ownership.
 			if c.channels[channel].Active && c.channels[channel].Owner != OwnerSong {
@@ -812,6 +827,18 @@ func (c *Controller) processPartTick(tick uint32) {
 	}
 }
 
+// CanTieWaveLevel reports whether two validated CH3 sounds differ only in
+// attenuation. A legato event must also continue the same active note and owner.
+func CanTieWaveLevel(prev, next *Sound) bool {
+	if prev == nil || next == nil || prev.Kind != SoundCH3 || next.Kind != SoundCH3 ||
+		len(prev.Macro.Steps) != 0 || len(next.Macro.Steps) != 0 {
+		return false
+	}
+	a, b := &prev.Wave, &next.Wave
+	return a.Level != b.Level && !a.UseLength && !b.UseLength && a.Length == 0 && b.Length == 0 &&
+		a.StartBank == b.StartBank && a.Route == b.Route && a.Wave == b.Wave
+}
+
 func (c *Controller) playNote(channel, note, soundID uint8, duration uint16, owner NativeOwner, priority uint8, legato bool) bool {
 	if !c.bound && owner != OwnerDirect {
 		c.commandsRejected++
@@ -856,6 +883,11 @@ func (c *Controller) playNote(channel, note, soundID uint8, duration uint16, own
 			triggered = hw.SetPulse2Period(period, sound.Pulse2.UseLength)
 		case SoundCH3:
 			triggered = hw.SetWavePeriod(period, sound.Wave.UseLength)
+		}
+	} else if legato && kind == SoundCH3 && state.Active && state.Note == note && state.Owner == owner {
+		prev := c.soundIndex.find(c.library.Sounds, state.SoundID)
+		if CanTieWaveLevel(prev, sound) {
+			triggered = hw.SetWaveLevel(sound.Wave.Level)
 		}
 	}
 	if !triggered {

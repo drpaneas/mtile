@@ -8,6 +8,27 @@ import (
 	"github.com/drpaneas/mtile/runtime/hw"
 )
 
+func TestMode0ShadePresentsBackdropBothBanksAndObjectOverrides(t *testing.T) {
+	hw.ResetForTest()
+	sheet := make([]byte, 16*8)
+	sheet[8] = 1
+	c := newMode0TestContext(t, 16, 8, 1, 1, sheet, []uint16{1}, []byte{0, 0})
+	c.cart.PoseOBJPalettes = []byte{0, 7}
+	var colors [256]uint16
+	colors[1], colors[7], colors[8] = 31, 17<<5, 12<<10
+	c.LoadPalette(&colors)
+	c.PalShade(-4)
+	c.BeginRenderFrame()
+	c.Cls(8)
+	c.MapBG(0, 0, 0, 0, 0, 1, 1, 0)
+	c.PresentRender()
+	for index, want := range map[int]uint16{0: 8 << 10, 1: 27, 257: 13 << 5} {
+		if got := hw.ReadPaletteRAM16(index); got != want {
+			t.Errorf("palette[%d]=%#x, want %#x", index, got, want)
+		}
+	}
+}
+
 func TestMode0MovingObjectsDoNotRewriteUnchangedPalette(t *testing.T) {
 	hw.ResetForTest()
 	sheet := make([]byte, 16*8)
@@ -49,6 +70,7 @@ func TestMode0PaletteMutationsReachBothBanksWithoutObjects(t *testing.T) {
 			colors[2] = 0x3456
 			c.LoadPalette(&colors)
 		}},
+		{"palette-slot", func(c *Context) { c.PalRGB(2, 0x3456) }},
 		{"draw-remap", func(c *Context) { c.Pal(1, 2, 0) }},
 		{"display-remap", func(c *Context) { c.Pal(1, 2, 1) }},
 		{"draw-layer-reset", func(c *Context) { c.Pal(1, 2, 0); c.PalLayerReset(0) }},

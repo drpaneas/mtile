@@ -1,0 +1,51 @@
+{
+  "bganimClip": {
+    "renderer": "mode0",
+    "romSha256": "4e39d23b984702acabc4fc7e77cbbd787f857ae7d65ab1751a9dac5d7561af71",
+    "romBytes": 46440,
+    "ewramFree": 244324,
+    "cycleSamples": 120,
+    "medianCycles": 3544,
+    "p95Cycles": 5152,
+    "medianDrawCycles": 2360,
+    "medianCommitCycles": 812,
+    "coldUploadCycles": 569649,
+    "missedFrames": 0,
+    "selectionReason": "M0_FORCED_PROVEN"
+  },
+  "capturedFrames": 120,
+  "clipMaximumCommitCycles": 3732,
+  "clipMedianCycles": 3544,
+  "differingPixels": 0,
+  "environment": {
+    "goVersion": "go1.27.1",
+    "goos": "darwin",
+    "goarch": "arm64",
+    "tinygo": "tinygo version 0.42.0 darwin/arm64 (using go version go1.27.1 and LLVM version 22.1.4)",
+    "gitRevision": "659fd3f592e344f74cd63ac10e440d4d39d93350",
+    "gitDirty": true,
+    "projectSha256": "ffc2f0259d3ab95848e3ae4521f5985e86d60deb45fdac59df127be76b3d299b",
+    "helperSha256": "50cfbaddb4ace655c34e7c8e64f9095f7b98bc459659c7eb4111f1023765e8bb"
+  },
+  "literalBGCopy": {
+    "renderer": "mode0",
+    "romSha256": "bf536deaccb2f28da8c3848ede0ae611798503c3e4f5e6ec030be7d81ac70881",
+    "romBytes": 46496,
+    "ewramFree": 244324,
+    "cycleSamples": 120,
+    "medianCycles": 3601,
+    "p95Cycles": 5209,
+    "medianDrawCycles": 2415,
+    "medianCommitCycles": 812,
+    "coldUploadCycles": 569649,
+    "missedFrames": 0,
+    "selectionReason": "M0_FORCED_PROVEN"
+  },
+  "literalMaximumCommitCycles": 3732,
+  "literalMedianCycles": 3601,
+  "schemaVersion": 2,
+  "warmupFrames": 2,
+  "project": "generated fixtures: bganim clip and literal bgcopy",
+  "helper": "build/player/mtile-player",
+  "gatePolicy": "parity"
+}

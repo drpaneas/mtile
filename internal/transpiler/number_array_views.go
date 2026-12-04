@@ -14,7 +14,7 @@ import (
 // bounds) must be covered by the strict non-allocating allowlist below.
 func (g *generator) borrowLoopViews(b *sourceBuilder, body *luaparser.Block, indent int) func() {
 	names, layers, writtenLayers, ok := g.loopBorrowedViews(body)
-	if g.opts.DisableNumberArrayViews {
+	if g.opts.DisableNumberArrayViews || g.opts.Mode0SceneBank {
 		names = nil
 	}
 	if g.opts.DisableMapLayerViews || g.opts.MapStreaming {

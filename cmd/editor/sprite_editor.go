@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"image"
 	"image/color"
 	"math"
 	"time"
@@ -906,43 +907,89 @@ func (g *Game) sheetGridCanvas() editor.Rect {
 	}
 }
 
-func (g *Game) fitSheetCamera() {
+// Keep global tile coordinates, even when only one OBJ page is visible.
+func (g *Game) sheetTileBounds() editor.Rect {
 	if g.objEditing {
-		g.fitObjPageCamera()
+		p := g.currentObjPageRect()
+		return editor.Rect{X: p.X / 8, Y: p.Y / 8, W: p.W / 8, H: p.H / 8}
+	}
+	return editor.Rect{W: g.spriteCols(), H: g.spriteRows()}
+}
+
+func (g *Game) sheetContentClip(canvas editor.Rect) editor.Rect {
+	b := g.sheetTileBounds()
+	board := sheetCameraRect(g.sheetCam, canvas, b.X, b.Y, b.W, b.H)
+	board, _ = intersectEditorRects(board, canvas)
+	return board
+}
+
+func (g *Game) fitSheetCamera() {
+	canvas, b := g.sheetGridCanvas(), g.sheetTileBounds()
+	if b.W <= 0 || b.H <= 0 {
 		return
 	}
+	zoom := 4.0 // Standard: every 8x8 cell is 32x32 logical pixels.
+	if g.sheetFitAll {
+		size := min(float64(canvas.W)/float64(b.W), float64(canvas.H)/float64(b.H))
+		// Use whole source-pixel multiples where possible. Even a
+		// downsampled overview can usually keep whole square cells.
+		if size >= editor.BaseTileSize {
+			size = math.Floor(size/editor.BaseTileSize) * editor.BaseTileSize
+		} else if size >= 1 {
+			size = math.Floor(size)
+		}
+		zoom = min(size/editor.BaseTileSize, spriteSheetMaxFitZoom)
+	}
+	g.sheetCam.Zoom, g.sheetCam.ZoomY = zoom, zoom
+	g.revealSheetSelection()
+}
+
+func (g *Game) revealSheetSelection() {
 	canvas := g.sheetGridCanvas()
-	cols, rows := g.spriteCols(), g.spriteRows()
-	if cols <= 0 || rows <= 0 || canvas.W <= 0 || canvas.H <= 0 {
-		return
-	}
-	// The spritesheet is an editing surface, not a letterboxed preview. Fit
-	// each axis independently so its final column and row meet the canvas
-	// edges exactly. Keep the existing zoom ceiling for tiny sheets, where
-	// filling a desktop panel would turn one cell into a giant button.
-	g.sheetCam.Zoom = min(float64(canvas.W)/(float64(cols)*editor.BaseTileSize), spriteSheetMaxFitZoom)
-	g.sheetCam.ZoomY = min(float64(canvas.H)/(float64(rows)*editor.BaseTileSize), spriteSheetMaxFitZoom)
-	g.sheetCam.X, g.sheetCam.Y = 0, 0
+	row, col := g.baseSpriteRowCol()
+	spanX, spanY := g.sheetCam.VisibleSpan(canvas)
+	g.sheetCam.X = min(float64(col), max(g.sheetCam.X, float64(col+g.spriteGridCols())-spanX))
+	g.sheetCam.Y = min(float64(row), max(g.sheetCam.Y, float64(row+g.spriteGridRows())-spanY))
 	g.clampSheetCamera(canvas)
 }
 
-// clampSheetCamera keeps panning bounded, then anchors every fully visible
-// axis to the panel's leading edge. A fitted sheet should read like an editor
-// grid that starts below its header, not a preview floating in letterboxing.
 func (g *Game) clampSheetCamera(canvas editor.Rect) {
-	if g.objEditing {
-		g.clampObjPageCamera(canvas)
+	b := g.sheetTileBounds()
+	spanX, spanY := g.sheetCam.VisibleSpan(canvas)
+	g.sheetCam.X = max(float64(b.X), min(g.sheetCam.X, float64(b.X+b.W)-spanX))
+	g.sheetCam.Y = max(float64(b.Y), min(g.sheetCam.Y, float64(b.Y+b.H)-spanY))
+}
+
+func sheetViewButtons() (standard, fit editor.Rect) {
+	y := sheetPanelRect.Y + (spritePanelContentOffset()-26)/2
+	fit = editor.Rect{X: sheetPanelRect.X + sheetPanelRect.W - 98, Y: y, W: 88, H: 26}
+	standard = editor.Rect{X: fit.X - 106, Y: y, W: 100, H: 26}
+	return standard, fit
+}
+
+func (g *Game) setSheetFitAll(fit bool) {
+	g.sheetFitAll = fit
+	g.fitSheetCamera()
+	if fit {
+		g.statusMsg = "Fit All · select a tile, then click Standard to see it at 4×"
+	} else {
+		g.statusMsg = "Standard · 32 × 32 per tile · wheel to scroll · Shift+wheel to scroll horizontally"
+	}
+	g.requestRender()
+}
+
+func (g *Game) scrollSheet(dx, dy float64, shift bool) {
+	if g.sheetFitAll {
 		return
 	}
-	cols, rows := g.spriteCols(), g.spriteRows()
-	g.sheetCam.Clamp(cols, rows, canvas)
-	spanX, spanY := g.sheetCam.VisibleSpan(canvas)
-	if spanX >= float64(cols) {
-		g.sheetCam.X = 0
+	if shift && dx == 0 {
+		dx, dy = dy, 0
 	}
-	if spanY >= float64(rows) {
-		g.sheetCam.Y = 0
-	}
+	// Match integer thumbnail edges and cursor hits on fractional trackpad input.
+	size := g.sheetCam.TileSize()
+	g.sheetCam.X -= math.Round(dx*size) / size
+	g.sheetCam.Y -= math.Round(dy*size) / size
+	g.clampSheetCamera(g.sheetGridCanvas())
 }
 
 // spritesheetDragSelection turns an anchor and the current pointer tile into
@@ -991,10 +1038,16 @@ func (g *Game) updateSpritesheetPanel(mx, my int) {
 	canvas := g.sheetGridCanvas()
 	cols, rows := g.spriteCols(), g.spriteRows()
 
+	if inpututil.IsMouseButtonJustPressed(ebiten.MouseButtonLeft) {
+		standard, fit := sheetViewButtons()
+		if rectContains(standard, mx, my) || rectContains(fit, mx, my) {
+			g.setSheetFitAll(rectContains(fit, mx, my))
+			return
+		}
+	}
 	if rectContains(canvas, mx, my) {
-		if _, yoff := ebiten.Wheel(); yoff != 0 {
-			g.sheetCam.Y -= yoff
-			g.clampSheetCamera(canvas)
+		if dx, dy := ebiten.Wheel(); dx != 0 || dy != 0 {
+			g.scrollSheet(dx, dy, ebiten.IsKeyPressed(ebiten.KeyShift))
 		}
 		if g.spritePaste != nil {
 			col, row, ok := g.sheetCam.ScreenToTile(mx, my, canvas)
@@ -1048,15 +1101,26 @@ func (g *Game) drawSpritesheetPanel(screen *ebiten.Image) {
 	titleX, titleY := spritePanelTitlePosition(sheetPanelRect)
 	meta := fmt.Sprintf("%d × %d  ·  %d TILES", cols, rows, cols*rows)
 	metaY := spritePanelMetaY(sheetPanelRect)
+	standard, fit := sheetViewButtons()
+	drawTactileButton(screen, standard, "STANDARD", !g.sheetFitAll, colorSprite, true)
+	drawTactileButton(screen, fit, "FIT ALL", g.sheetFitAll, colorSprite, true)
 	if g.objEditing {
 		g.drawObjPageHeader(screen)
 	} else {
 		drawText(screen, title, titleX, titleY, colorText)
-		drawSmallText(screen, meta, titleX+uiTextWidth(title)+smallTextWidth("  "), metaY, colorDim)
+		metaX := titleX + uiTextWidth(title) + smallTextWidth("  ")
+		drawSmallText(screen, truncateTextToWidth(meta, standard.X-10-metaX, uiSmallFace), metaX, metaY, colorDim)
 	}
 	fillRoundedRect(screen, canvas, 5, colorInk)
 	strokeRoundedRect(screen, canvas, 5, rgba(colorBorder, 180))
 	board := g.sheetContentClip(canvas)
+	// Scrolling can leave partial thumbnails and badges on any edge.
+	// The framebuffer clip uses physical coordinates, including on HiDPI.
+	s := editorDrawScale
+	screen = screen.SubImage(image.Rect(
+		int(math.Floor(float64(board.X)*s)), int(math.Floor(float64(board.Y)*s)),
+		int(math.Ceil(float64(board.X+board.W)*s)), int(math.Ceil(float64(board.Y+board.H)*s)),
+	)).(*ebiten.Image)
 	drawCheckerboardColors(screen, board, colorSheetCheckerA, colorSheetCheckerB)
 
 	minC, minR, maxC, maxR := g.sheetCam.VisibleBounds(canvas, cols, rows)
@@ -1334,6 +1398,7 @@ func (g *Game) updateSpriteKeyboard() {
 		return
 	}
 	g.currentSprite = newRow*g.spriteCols() + newCol
+	g.revealSheetSelection()
 	g.syncPoseSelectionFromSprite(g.currentSprite)
 	g.lastNav = now
 }

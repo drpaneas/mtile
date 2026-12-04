@@ -45,9 +45,28 @@ type Game struct {
 	tileLinkSyncedTile     int
 	mapRooms               bool
 	mapRoomSelected        bool
+	mapRoomPlay            *roomPlay
 	mapRoomCol, mapRoomRow int
+	mapRoomUI              mapRoomUIState
+	mapObjects             bool
+	mapObjectsHidden       bool
+	mapObjectKind          int
+	mapObjectFacing        int
+	mapObjectSelected      int
+	mapObjectDragging      bool
+	mapObjectDragChanged   bool
+	mapObjectDragStartX    int
+	mapObjectDragStartY    int
+	mapObjectDragOffsetX   int
+	mapObjectDragOffsetY   int
+	mapObjectPreviewX      int
+	mapObjectPreviewY      int
+	mapPoseCache           map[string]*mapObjectArt
+	mapPaletteRow          int
 	poseVariants           poseVariantEditor
 	model                  *editor.Model
+	sceneEditor            *build.SceneEditorProject
+	sceneMenu              sceneMenuState
 	theme                  themeState
 	preferences            editorPreferences
 	preferencesOpen        bool
@@ -86,6 +105,7 @@ type Game struct {
 	spriteCanvasLastMouseX             int
 	spriteCanvasLastMouseY             int
 	spriteCanvasPanning                bool
+	sheetFitAll                        bool // view only, never saved with artwork
 	sheetSelectionDragging             bool
 	sheetSelectionAnchorCol            int
 	sheetSelectionAnchorRow            int
@@ -209,6 +229,8 @@ type Game struct {
 	codeProjectEntries       []developProjectEntry
 	codeProjectExpanded      map[string]bool
 	codeProjectScroll        int
+	codeSharedRoot           string
+	codeSharedKey            string
 	codeClosePending         string
 	codeClosePendingAt       time.Time
 	codeReloadPending        string
@@ -244,6 +266,7 @@ type Game struct {
 	codeAnalysisDue          time.Time
 	codeAnalysisBusy         bool
 	codeAnalysisResults      chan codeAnalysisResult
+	sceneBG                  sceneBGState
 	lintShowNotes            bool
 	developGameFocus         bool
 
@@ -253,6 +276,7 @@ type Game struct {
 	runStatus                  string
 	runError                   string
 	runBusy                    bool
+	runRetired                 bool
 	runID                      uint64
 	runROMPath                 string
 	runReportID                uint64
@@ -288,7 +312,7 @@ type Game struct {
 	developTextDragging        bool
 	developTextScrollDragging  bool
 	runReady                   chan playLaunch
-	playFrames                 chan emulator.Frame
+	playFrames                 chan previewFrame
 	playErrors                 chan error
 	playStop                   chan struct{}
 	playKeys                   uint16
@@ -304,6 +328,8 @@ type Game struct {
 	playCount                  int
 	playFPS                    float64
 	playTelemetry              emulator.Telemetry
+	playScenePreviewTargets    []string
+	playSceneExitTarget        string
 	playRunID                  uint64
 	playTelemetrySeq           uint32
 	playCPULoad                [60]float64
@@ -312,6 +338,12 @@ type Game struct {
 	playAudioBaselineReady     bool
 	playAudioBaselineUnderruns uint64
 	playAudioBaselineOverruns  uint64
+
+	// playDisplayClock records whether the cartridge currently running in the
+	// preview paces one tick per display frame. It belongs to the launched
+	// cartridge, not to a pending build, so the published CPU percentage and
+	// its history never switch budget while a replacement is still linking.
+	playDisplayClock bool
 
 	statusMsg string
 	lastNav   time.Time
@@ -334,12 +366,24 @@ type Game struct {
 }
 
 func newGame(dir string) (*Game, error) {
+	return newGameAtScene(dir, "")
+}
+
+func newGameAtScene(dir, selected string) (*Game, error) {
+	scene, err := build.OpenSceneEditorProject(dir, selected)
+	if err != nil {
+		return nil, fmt.Errorf("open project %q: %w", dir, err)
+	}
+	if scene != nil {
+		dir = scene.ProjectDir
+	}
 	m, err := editor.Open(dir)
 	if err != nil {
 		return nil, fmt.Errorf("open project %q: %w", dir, err)
 	}
 	g := &Game{
 		model:         m,
+		sceneEditor:   scene,
 		mode:          modeSprites,
 		currentColor:  1,
 		currentSprite: 0,
@@ -376,10 +420,14 @@ func newGame(dir string) (*Game, error) {
 		// background in the horizontal back-to-front toolbar.
 		mapActiveLayer:      0,
 		mapLayerVisible:     [assetsync.MapLayerCount]bool{true, true, true, true},
+		mapObjectSelected:   -1,
 		codeDocuments:       make(map[string]*codeDocument),
 		codeActiveTab:       -1,
 		codeProjectExpanded: make(map[string]bool),
 		runReady:            make(chan playLaunch, 4),
+	}
+	if scene != nil {
+		g.sceneMenu.names = scene.Names()
 	}
 	entry := m.Project.Entry
 	if entry == "" {
@@ -393,14 +441,24 @@ func newGame(dir string) (*Game, error) {
 	_, _ = g.refreshProjectSourceAnalysis()
 	g.initTheme()
 	g.loadPreferences()
-	g.initNativePerformance()
+	// Build the preview before claiming the audio devices and the MIDI
+	// connection: a candidate rejected here would otherwise have to hand them
+	// back, and a missed release leaks them for the rest of the session.
 	if err := g.refreshPreview(); err != nil {
 		return nil, fmt.Errorf("open project %q: %w", dir, err)
 	}
+	g.initNativePerformance()
 	g.undo.reset(g.snapshot())
 	g.ensurePoseSelection()
 	g.fitSheetCamera()
 	return g, nil
+}
+
+func (g *Game) buildProjectDir() string {
+	if g.sceneEditor != nil {
+		return g.sceneEditor.GroupDir
+	}
+	return g.model.Dir
 }
 
 func (g *Game) spriteCols() int {
@@ -510,11 +568,13 @@ func (g *Game) prepareMapView() {
 }
 
 func (g *Game) refreshPreview() error {
+	g.queueSceneBG()
 	preview, err := g.model.Preview()
 	if err != nil {
 		return err
 	}
 	g.preview = preview
+	g.mapPoseCache = nil
 	return nil
 }
 
@@ -613,7 +673,14 @@ func (g *Game) restore(s undoSnapshot) {
 	g.poseNameEditing, g.poseNameDraft = false, ""
 	g.objUsage = nil
 	g.resetAnimationEditorAfterRestore()
+	// Undo can reorder or remove placements. A pending drag or selection
+	// must never apply to a different object at the same index.
+	g.cancelMapObjectDrag()
+	g.mapObjectSelected = -1
+	selectedRoom := g.selectedMapRoomID()
 	g.model.Map = s.Map
+	g.mapRoomCol, g.mapRoomRow, g.mapRoomSelected = s.Map.RoomPosition(selectedRoom)
+	g.mapRoomUI = mapRoomUIState{}
 	g.model.TileLinks = s.TileLinks
 	g.model.NativeAudio = s.NativeAudio
 	g.model.Project = s.Project
@@ -684,18 +751,31 @@ func (g *Game) persist() error {
 
 func (g *Game) Update() error {
 	g.dirty = false
+	if g.mapRoomPlay != nil {
+		g.updateRoomPlay()
+		return nil
+	}
 	g.pumpDevelopROMExport()
 	g.pumpDevelopPlaytest()
 	g.updateRenderDemand()
 	g.pollProjectCheck(time.Now())
 	g.updateTheme()
 	g.advanceAnimationPreview(time.Now())
+	if g.updateMapRoomDialog() {
+		return nil
+	}
 	if g.fontEditor.open {
 		g.updateFontEditor()
 		return nil
 	}
 	if g.pcm.open {
 		g.updatePCMEditor()
+		return nil
+	}
+	// An open scene popup, and a mouse button it captured on closing, claim the
+	// pointer ahead of everything below the Font/PCM modals that have already
+	// returned - including the chrome buttons next to the selector itself.
+	if !g.preferencesOpen && g.updateSceneMenuModal() {
 		return nil
 	}
 	if !g.preferencesOpen && inpututil.IsMouseButtonJustPressed(ebiten.MouseButtonLeft) {
@@ -721,6 +801,11 @@ func (g *Game) Update() error {
 		return nil
 	}
 	if g.animationWorkspaceActive() && g.updateAnimationWorkspaceTyping() {
+		return nil
+	}
+	// Opening the selector comes after the typing handlers: a name being edited
+	// keeps every key, so switching scenes can never bypass it.
+	if g.updateSceneMenuTrigger() {
 		return nil
 	}
 	// Code owns the normal editing shortcuts while its document has focus.
@@ -787,6 +872,10 @@ func (g *Game) Draw(screen *ebiten.Image) {
 	g.rendered = true
 	g.renderRequested = false
 	screen.Fill(colorBackground)
+	if g.mapRoomPlay != nil {
+		g.drawRoomPlay(screen)
+		return
+	}
 	g.drawThemeBackdrop(screen)
 	switch g.mode {
 	case modeMap:
@@ -801,6 +890,7 @@ func (g *Game) Draw(screen *ebiten.Image) {
 	g.drawThemeOverlay(screen)
 	g.drawEditorTabs(screen)
 	g.drawStatusBar(screen)
+	g.drawSceneMenu(screen)
 	if g.fontEditor.open {
 		g.drawFontEditor(screen)
 	}
@@ -880,11 +970,16 @@ func (g *Game) drawStatusBar(screen *ebiten.Image) {
 		}
 		msg = fmt.Sprintf("[develop]  %s  Ln %d, Col %d  %s  /  UTF-8  LF  LUA  /  %s  /  %s  (Cmd/Ctrl+P: files, Cmd/Ctrl+R: build)", name, line+1, column+1, state, runStatus, focus)
 	}
+	counter := g.sceneBGRect()
+	width := statusBarRect.W - 16
+	if counter.W > 0 {
+		width = counter.X - 16
+	}
 	if g.mode == modeCode {
-		msg = truncateDevelopText(msg, statusBarRect.W-16)
+		msg = truncateDevelopText(msg, width)
 		drawDevelopText(screen, msg, statusBarRect.X+8, statusBarRect.Y+(statusBarRect.H-developTextHeight)/2, colorText)
 	} else {
-		msg = truncateUIText(msg, statusBarRect.W-16)
+		msg = truncateUIText(msg, width)
 		drawText(screen, msg, statusBarRect.X+8, statusBarRect.Y+(statusBarRect.H-uiTextHeight)/2, colorText)
 	}
 	if g.mode == modeCode {
@@ -896,6 +991,9 @@ func (g *Game) drawStatusBar(screen *ebiten.Image) {
 	} else if g.statusMsg != "" {
 		status := truncateUIText(g.statusMsg, statusBarRect.W-16)
 		drawText(screen, status, statusBarRect.X+8, statusBarRect.Y-uiTextHeight-6, statusMessageColor(g.statusMsg))
+	}
+	if counter.W > 0 {
+		g.drawSceneBG(screen, counter)
 	}
 }
 

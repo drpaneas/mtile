@@ -120,6 +120,7 @@ Browse the tutorials and search the Lua API in the [mTile guide](https://drpanea
 The [website README](website/README.md) explains how to build and preview it locally.
 
 - [Getting started](docs/getting-started.md): installation, first ROM, and editor preview.
+- [Using mTile with an AI assistant](docs/ai.md) explains how to share the game authoring guide with your assistant.
 - [IDE guide](docs/ide.md): sprite, map, audio, and code controls.
 - [Poses and animations](docs/poses-and-animations.md): when to use `spr`, `pspr`, or `anim`, with working examples.
 - [Reference](docs/reference.md): commands, project structure, input, and Lua builtins.

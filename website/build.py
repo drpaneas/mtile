@@ -34,6 +34,9 @@ GUIDES = [
     ("moth-study", "Moth Study: poses & looping clips", "sprites", "examples/moth-study/README.md", "Draw one still moth, then play a saved sequence and choose its facing."),
     ("moon-door", "Moon Door: start and finish an action", "sprites", "examples/moon-door/README.md", "Open a brass garden gate using its own elapsed clock; add pause separately."),
     ("lantern-rooms", "Lantern Rooms: change rooms & spawn", "maps", "examples/lantern-rooms/README.md", "Visit a hanging garden and return; learn how Lua selects a room and its entry position."),
+    ("map-rooms", "Move an object and play a room", "maps", "docs/map-rooms.md", "Drag a moth into another room and try the unsaved change with Play Room."),
+    ("two-moths", "Two rooms and a pair of moths", "maps", "cmd/mtile/guides/rooms.md", "Create two screens, an animation and a HUD, then draw objects from their map positions in Lua."),
+    ("ai", "Using mTile with an AI assistant", "editor", "docs/ai.md", "Share game authoring guidance, look up Lua calls and check an assistant’s edits in your game."),
     ("game-loop", "The game loop", "loop", "website/content/game-loop.md", "Set up once, update your world, and draw each frame."),
     ("reference", "Language & commands", "loop", "docs/reference.md", "The Lua dialect, project files, commands, and controls."),
     ("poses-and-animations", "Shared tiles, poses & animation", "sprites", "docs/poses-and-animations.md", "Choose shared tiles, spr, pspr, or anim for your artwork, and give each action the right timing."),
@@ -70,8 +73,8 @@ DOC_ROUTES[(ROOT / "examples/README.md").resolve()] = "examples.html"
 DOC_ROUTES[(ROOT / "docs/first-game.md").resolve()] = "guides/first-game.html"
 CATEGORY_GUIDES = {
     "start": ["install", "first-game", "small-games"], "loop": ["game-loop", "reference", "lua-api"], "input": [],
-    "sprites": ["moth-study", "moon-door", "poses-and-animations"], "maps": ["tidewalk", "lantern-rooms", "graphics", "tile-links"], "drawing": [], "audio": ["audio", "sfx", "music", "samples", "audio-performance", "audio-api", "audio-editor"],
-    "math": [], "data": ["garbage-collection", "foreach", "saving", "save-game", "pause-menu"], "debug": ["performance", "lint", "garbage-collection", "renderers"], "editor": ["editor"],
+    "sprites": ["moth-study", "moon-door", "poses-and-animations"], "maps": ["tidewalk", "lantern-rooms", "map-rooms", "two-moths", "graphics", "tile-links"], "drawing": [], "audio": ["audio", "sfx", "music", "samples", "audio-performance", "audio-api", "audio-editor"],
+    "math": [], "data": ["garbage-collection", "foreach", "saving", "save-game", "pause-menu"], "debug": ["performance", "lint", "garbage-collection", "renderers"], "editor": ["editor", "ai"],
 }
 ICON_PATHS = {
     "flag": '<path d="M5 21V3h13l-3 5 3 5H5"/>',
@@ -355,6 +358,7 @@ def build(output):
             'RendererIndependent': ('Renderer independent', 'This function does not select a renderer. Its CPU and memory costs still count toward your frame budget.'),
             'RendererBoth': ('Both renderers', 'Implemented in both renderers. Mode 0 and AUTO can still impose placement, mutation, and resource checks.'),
             'RendererMode0Conditional': ('Mode 0 with conditions', 'Hardware rendering is available only for proven call shapes within the resource limits. AUTO falls back to Mode 4 when those checks fail.'),
+            'RendererMode0Only': ('Mode 0 only', 'Choose Mode 0 explicitly. This function needs hardware features that the Mode 4 renderer cannot provide.'),
             'RendererMode4Only': ('Mode 4 drawing', 'This needs the bitmap renderer. AUTO selects Mode 4 when this function is reachable. A forced Mode 0 build reports an error.'),
         }[classification]
         body = f'''<div class="api-heading"><a class="back-topic" href="../topics/{api['category']}.html">{next(c['title'] for c in CATEGORIES if c['id']==api['category'])}</a><h1>{api['name']}<span>()</span></h1><p>{esc(api['summary'])}</p></div><article class="prose"><h2 id="common-use">Common use</h2><pre><code class="language-lua">{esc(api['signature'])}</code></pre><h2 id="example">Example</h2><p>This is a snippet to use in your game. Drawing belongs in <code>_draw()</code>; input and game logic usually belong in <code>_update()</code>. Create any referenced assets first.</p><pre><code class="language-lua">{esc(api['example'])}</code></pre><h2 id="remember">Keep in mind</h2><p>{esc(api['note'])}</p><div class="compatibility"><span class="compat-label">{label}</span><p>{detail}</p><a href="../guides/renderers.html#implemented-mode-0-subset">Read the exact renderer restrictions</a></div><h2 id="next">Keep exploring</h2>{artwork_guide}<div class="related">{''.join(f'<a href="{other["name"]}.html">{other["name"]}()</a>' for other in APIS if other['category']==api['category'] and other['name']!=api['name'])}</div></article>'''

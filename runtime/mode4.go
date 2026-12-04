@@ -163,6 +163,66 @@ func (c *Context) BlitToHiddenPage() bool {
 	return true
 }
 
+// Mode 4 native probes measured 241 cycles for a clean-palette guard/flip and
+// 7,955 cycles for a complete dirty-palette guard/commit/flip. These reservations
+// leave control-flow/code-layout and DMA contention margin; the native display
+// window regression also checks the actual commit against them. A pending
+// native-audio service adds its separately enforced per-IRQ budget below.
+const (
+	mode4DisplayFlipReserve    uint32 = 2000
+	mode4DisplayPaletteReserve uint32 = 12000
+	// A saturated RGB555 pass can add a per-channel clamp to every color.
+	// Native shade fixtures check this separate bound; the zero-shade path
+	// keeps the original dirty-palette reservation.
+	mode4DisplayShadedPaletteReserve uint32 = 36000
+)
+
+func (c *Context) mode4RequiredDisplayCommitCycles() uint32 {
+	cycles := mode4DisplayFlipReserve
+	if !c.paletteReady || c.paletteDirty {
+		cycles = mode4DisplayPaletteReserve
+		if c.paletteShade != 0 {
+			cycles = mode4DisplayShadedPaletteReserve
+		}
+	}
+	if c.nativeAudio != nil {
+		// Even the palette commit plus this IRQ is shorter than one service
+		// period, so at most one 256 Hz native-audio interrupt can preempt it.
+		cycles += audio.NativeServiceCycleBudget
+	}
+	return cycles
+}
+
+func mode4DisplayWindowFits(line uint16, cycles uint32) bool {
+	if line < ScreenHeight || line >= scanlinesPerFrame {
+		return false
+	}
+	// VCOUNT does not expose the elapsed part of the current line. Count
+	// only complete remaining lines, including the guard/commit overhead.
+	completeLines := scanlinesPerFrame - int(line) - 1
+	return cycles <= uint32(completeLines*cyclesPerScanline)
+}
+
+// CanPresentDisplayFrame is the opt-in display clock's commit guard. Checking
+// VBlank alone is insufficient: flushing a dirty palette can cross line zero
+// before FlipPage runs. Refuse the whole commit before changing palette or
+// display state unless its complete reservation fits. Ordinary 30 Hz games and
+// the diagnostic BlitToHiddenPage path retain their existing behavior.
+func (c *Context) CanPresentDisplayFrame() bool {
+	if c == nil {
+		return false
+	}
+	start := hw.GetReg16(hw.VCOUNT)
+	c.lastBlitStart, c.lastBlitEnd = start, start
+	// Generated cartridges initialize hardware before entering the shell;
+	// an uninitialized native caller has no proven cold-commit work bound.
+	if c.framebuffer == nil || !c.paletteReady || !mode4DisplayWindowFits(start, c.mode4RequiredDisplayCommitCycles()) {
+		c.frameSkips++
+		return false
+	}
+	return true
+}
+
 // FlipPage shows the hidden page when anything was drawn since the last flip.
 // Otherwise the visible page already holds the logical image. The flipped-in
 // page stays the logical image until the next write or clear.

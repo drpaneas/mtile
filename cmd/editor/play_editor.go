@@ -39,6 +39,13 @@ type playStepper interface {
 	Step(keys uint16, reset bool) (emulator.Frame, error)
 }
 
+// previewFrame pairs the pixels with the worker's scene exit at that frame.
+type previewFrame struct {
+	emulator.Frame
+	sceneExit        string
+	sceneExitStamped bool
+}
+
 type playSession interface {
 	playStepper
 	Close() error
@@ -93,7 +100,18 @@ func (g *Game) startRun() {
 	g.startPreviewBuild("", nil, true)
 }
 
+func (g *Game) startSceneOnly() {
+	if g == nil || g.sceneEditor == nil || g.lessonEntry != "" {
+		return
+	}
+	g.startPreviewBuildMode("", nil, true, g.sceneEditor.Name)
+}
+
 func (g *Game) startPreviewBuild(lesson string, overlay map[string]string, save bool) bool {
+	return g.startPreviewBuildMode(lesson, overlay, save, "")
+}
+
+func (g *Game) startPreviewBuildMode(lesson string, overlay map[string]string, save bool, scenePreview string) bool {
 	g.pumpDevelopPlaytest()
 	if g.playtest.pending {
 		g.statusMsg = "Wait for the current playtest action to finish."
@@ -133,13 +151,21 @@ func (g *Game) startPreviewBuild(lesson string, overlay map[string]string, save 
 	if lesson != "" {
 		g.runBuildEvents = append(g.runBuildEvents, build.Event{Phase: build.PhaseSource, Message: "Lesson: " + lesson})
 	}
-	g.runRuntimeLog = appendBoundedLog(g.runRuntimeLog[:0], "Build requested")
+	requestLabel := "Build requested"
+	if scenePreview != "" {
+		requestLabel = "Scene-only preview requested: " + scenePreview
+	}
+	g.runRuntimeLog = appendBoundedLog(g.runRuntimeLog[:0], requestLabel)
 	g.runEntry = ""
 	g.runSourceFiles = nil
 	g.runGlobalUsage = build.GlobalUsage{}
 	g.sourceAnalysisError = ""
 	g.runMu.Unlock()
 	projectDir := g.model.Dir
+	groupBuild := g.sceneEditor != nil && lesson == ""
+	if groupBuild {
+		projectDir = g.buildProjectDir()
+	}
 	go func() {
 		service, err := build.NewService("", "")
 		if err != nil {
@@ -149,9 +175,13 @@ func (g *Game) startPreviewBuild(lesson string, overlay map[string]string, save 
 		service.Trace = func(event build.Event) {
 			g.appendBuildEvent(runID, event)
 		}
-		service.Debug = true
+		// Scene banks require heapless forced Mode 0 without Debug, so a scene
+		// group preview opts into the narrow CPU-only telemetry shell instead.
+		service.Debug = !groupBuild
+		service.SceneProfile = groupBuild
 		service.UseProjectRenderer = true
 		service.EntryOverride, service.SourceOverlay = lesson, overlay
+		service.ScenePreview = scenePreview
 		outputPath, err := developPreviewROMPath(projectDir)
 		if err != nil {
 			g.deliverPlayLaunch(playLaunch{id: runID, err: err})
@@ -223,12 +253,67 @@ func (g *Game) currentRun(id uint64) bool {
 	return current
 }
 
+// deliverPlayLaunch publishes a completed build to the UI. The generation
+// check and the publication are one atomic step under runMu, so a launch that
+// reaches the buffer can never be stranded by a concurrent retirement, which
+// advances runID and then drains runReady under the same lock. A buffer that
+// is already full only ever holds deliveries of superseded generations, which
+// acceptPlayLaunch would drop anyway: evict the oldest of them rather than
+// throwing away the one launch the user is actually waiting for.
 func (g *Game) deliverPlayLaunch(launch playLaunch) {
-	if !g.currentRun(launch.id) {
-		launch.discard()
-		return
+	var evicted []playLaunch
+	g.runMu.Lock()
+	queued := false
+	if launch.id == g.runID && !g.runRetired {
+		select {
+		case g.runReady <- launch:
+			queued = true
+		default:
+			select {
+			case stale := <-g.runReady:
+				evicted = append(evicted, stale)
+			default:
+			}
+			select {
+			case g.runReady <- launch:
+				queued = true
+			default:
+			}
+		}
 	}
-	g.runReady <- launch
+	g.runMu.Unlock()
+	// Disposing a launch can close a helper session, which blocks; never do
+	// that while holding runMu.
+	for _, stale := range evicted {
+		stale.discard()
+	}
+	if !queued {
+		launch.discard()
+	}
+}
+
+// retirePlayDeliveries permanently closes this Game's launch pipeline. Call it
+// after stopPlaySession so the advanced generation already rejects in-flight
+// builds; anything still buffered is disposed here instead of leaking an mGBA
+// helper process and its temporary ROM directory.
+func (g *Game) retirePlayDeliveries() {
+	g.runMu.Lock()
+	g.runRetired = true
+	var stale []playLaunch
+	for {
+		select {
+		case launch := <-g.runReady:
+			stale = append(stale, launch)
+			continue
+		default:
+		}
+		break
+	}
+	g.runMu.Unlock()
+	// Closing a helper session can block; never do that while holding runMu.
+	for _, launch := range stale {
+		launch.discard()
+	}
 }
 
 func (g *Game) pumpPlaySession() {
@@ -245,7 +330,7 @@ func (g *Game) pumpPlaySession() {
 					g.playImage = ebiten.NewImage(emulator.Width, emulator.Height)
 				}
 				g.playImage.WritePixels(frame.RGBA)
-				g.acceptPlayTelemetry(frame.Telemetry)
+				g.acceptPlayFrame(frame)
 				g.playCount++
 				g.capturePlayAudioBaseline()
 				elapsed := time.Since(g.playStart).Seconds()
@@ -274,6 +359,15 @@ framesDone:
 	}
 }
 
+func (g *Game) acceptPlayFrame(frame previewFrame) {
+	if frame.sceneExitStamped {
+		g.applySceneExitTarget(frame.sceneExit)
+	} else if target, ok := decodeScenePreviewExit(frame.Telemetry, g.playScenePreviewTargets); ok {
+		g.applySceneExitTarget(target)
+	}
+	g.acceptPlayTelemetry(frame.Telemetry)
+}
+
 func (g *Game) acceptPlayTelemetry(telemetry emulator.Telemetry) {
 	if !telemetry.Valid {
 		return
@@ -290,17 +384,92 @@ func (g *Game) acceptPlayTelemetry(telemetry emulator.Telemetry) {
 		}
 	}
 	g.runMu.Unlock()
+	if len(g.playScenePreviewTargets) != 0 {
+		// The reserved exit record is a preview event, not a Lua watch.
+		telemetry.Watches = nil
+	}
 	g.playTelemetry = telemetry
 	g.setPlayAudioActive(playTelemetryAudioActive(telemetry))
 	if !telemetry.DebugValid || telemetry.Sequence == g.playTelemetrySeq {
 		return
 	}
 	g.playTelemetrySeq = telemetry.Sequence
-	const cyclesPerThirtyHzTick = 561792.0
-	load := float64(telemetry.Stats.LastFrame) / cyclesPerThirtyHzTick
+	load := g.previewCPULoad(telemetry.Stats)
 	copy(g.playCPULoad[:], g.playCPULoad[1:])
 	g.playCPULoad[len(g.playCPULoad)-1] = load
 	g.playCPUSamples = min(len(g.playCPULoad), g.playCPUSamples+1)
+}
+
+// decodeScenePreviewExit maps the reserved @scene_exit record of one frame onto
+// a declared scene name. ok is false when the mailbox is incomplete or the
+// record is malformed; the caller must then keep its last good transition.
+func decodeScenePreviewExit(telemetry emulator.Telemetry, targets []string) (string, bool) {
+	if len(targets) == 0 || !telemetry.Valid || !telemetry.DebugValid {
+		return "", false
+	}
+	for _, watch := range telemetry.Watches {
+		if watch.Name != build.ScenePreviewExitWatch {
+			continue
+		}
+		id := int(watch.Raw >> 16)
+		if id <= 0 || id >= len(targets) || watch.Raw&0xffff != 0 {
+			return "", false
+		}
+		return targets[id], true
+	}
+	return "", true
+}
+
+// applySceneExitTarget publishes one transition on the UI thread, where the
+// audio device methods belong.
+func (g *Game) applySceneExitTarget(target string) {
+	g.runMu.Lock()
+	if g.playSceneExitTarget == target {
+		g.runMu.Unlock()
+		return
+	}
+	g.playSceneExitTarget = target
+	if target != "" {
+		g.runRuntimeLog = appendBoundedLog(g.runRuntimeLog, "SCENE EXIT → "+target)
+	} else {
+		// A transition clears on a hard reset, but also when a replay or a fresh
+		// recording reloads the boot checkpoint. Keep the wording neutral.
+		g.runRuntimeLog = appendBoundedLog(g.runRuntimeLog, "Scene preview resumed")
+	}
+	paused := g.playPaused
+	g.runMu.Unlock()
+	if target != "" {
+		g.playAudio.pauseAndClearBuffer()
+		if g.playPCM != nil {
+			g.playPCM.Discard()
+		}
+	} else if g.playAudio != nil && !paused && !g.playtest.status.Paused {
+		g.playAudio.Play()
+	}
+}
+
+// A GBA display frame is 1232 cycles per scanline across 228 scanlines. The
+// usual generated loop ticks once per two display frames; scene groups and
+// display-clock projects tick once per frame and get half the budget.
+const (
+	cyclesPerDisplayFrame = 280896.0
+	cyclesPerThirtyHzTick = 2 * cyclesPerDisplayFrame
+)
+
+// previewCPUBudget is the cycle budget of the cartridge actually running in
+// the preview. A pending or failed build never changes it, so the reading
+// stays truthful while a replacement cartridge is still being linked.
+func (g *Game) previewCPUBudget() float64 {
+	if g.playDisplayClock {
+		return cyclesPerDisplayFrame
+	}
+	return cyclesPerThirtyHzTick
+}
+
+// previewCPULoad is the single conversion behind the inspector's CPU text and
+// its history graph, so both always describe the same budget.
+func (g *Game) previewCPULoad(stats emulator.DebugStats) float64 {
+	return float64(stats.LastFrame) / g.previewCPUBudget()
 }
 
 func runtimeHeapErrorMessage(err emulator.HeapError) string {
@@ -398,7 +567,7 @@ func (g *Game) acceptPlayLaunch(launch playLaunch) {
 	g.playPCM = stream
 	g.playAudio = player
 	g.setPreviewPlayerVolume(g.playAudio)
-	g.playFrames = make(chan emulator.Frame, 2)
+	g.playFrames = make(chan previewFrame, 2)
 	g.playErrors = make(chan error, 1)
 	g.playStop = make(chan struct{})
 	g.playStart = time.Now()
@@ -408,7 +577,13 @@ func (g *Game) acceptPlayLaunch(launch playLaunch) {
 	g.playAudioBaselineReady = false
 	g.playAudioBaselineUnderruns = 0
 	g.playAudioBaselineOverruns = 0
+	// The history is a percentage of this cartridge's budget; a cartridge with
+	// a different clock must not inherit the previous one's samples.
+	g.playDisplayClock = launch.result.DisplayFrameClock
+	g.playScenePreviewTargets = append([]string(nil), launch.result.ScenePreviewTargets...)
+	g.playCPUSamples = 0
 	g.runMu.Lock()
+	g.playSceneExitTarget = ""
 	g.setPreviewBuildReport(launch)
 	g.runError = ""
 	g.runStatus = "RUNNING ON mGBA CORE"
@@ -459,7 +634,7 @@ func (g *Game) setPreviewBuildReport(launch playLaunch) {
 	g.runRendererText = result.RendererText
 }
 
-func (g *Game) runEmulator(session playSession, pcm *emulator.PCMStream, frames chan emulator.Frame, failures chan error, stop <-chan struct{}, runID uint64, playtest *developPlaytestWorker) {
+func (g *Game) runEmulator(session playSession, pcm *emulator.PCMStream, frames chan previewFrame, failures chan error, stop <-chan struct{}, runID uint64, playtest *developPlaytestWorker) {
 	defer func() { _ = session.Close() }()
 	if playtest != nil {
 		playtest.initialize(session)
@@ -474,8 +649,10 @@ func (g *Game) runEmulator(session playSession, pcm *emulator.PCMStream, frames 
 		}
 		if playtest != nil {
 			g.runMu.Lock()
-			active := g.playRunID == runID && !g.playPaused
+			active := g.playRunID == runID
 			g.runMu.Unlock()
+			// A command queued in Develop still needs an acknowledgement after
+			// a workspace change. stepEmulator keeps the suspended preview frozen.
 			if active && playtest.command(pcm, frames) {
 				g.runMu.Lock()
 				if g.playRunID == runID {
@@ -513,7 +690,7 @@ func (g *Game) runEmulator(session playSession, pcm *emulator.PCMStream, frames 
 // stepEmulator performs one deterministic preview tick. Keeping the pause and
 // input hand-off here makes the live-player lifecycle directly testable without
 // launching a native helper process.
-func (g *Game) stepEmulator(session playStepper, pcm *emulator.PCMStream, frames chan emulator.Frame, runID uint64, playtest *developPlaytestWorker) (bool, error) {
+func (g *Game) stepEmulator(session playStepper, pcm *emulator.PCMStream, frames chan previewFrame, runID uint64, playtest *developPlaytestWorker) (bool, error) {
 	g.runMu.Lock()
 	// Closing playStop does not join the worker: its ticker can already be
 	// ready. Retired previews must not consume a replacement's input. Compare
@@ -524,15 +701,20 @@ func (g *Game) stepEmulator(session playStepper, pcm *emulator.PCMStream, frames
 	}
 	keys := g.playKeys | g.playPendingKeys
 	reset := g.playReset
-	muted := false
+	exited := g.playSceneExitTarget != ""
 	if playtest != nil {
+		// A checkpoint load can resume play before the UI receives a new frame.
+		exited = playtest.lastFrame.sceneExit != ""
 		var step bool
 		keys, reset, step = playtest.state.next(keys, reset)
 		if !step {
 			g.runMu.Unlock()
 			return false, nil
 		}
-		muted = playtest.state.status().Paused
+	}
+	muted := exited || playtest != nil && playtest.state.status().Paused
+	if exited {
+		keys = 0
 	}
 	g.playReset = false
 	if g.playPendingTicks > 0 {
@@ -554,15 +736,23 @@ func (g *Game) stepEmulator(session playStepper, pcm *emulator.PCMStream, frames
 		_, _ = pcm.Write(frame.PCM)
 	}
 	frame.PCM = nil
+	published := previewFrame{Frame: frame}
 	if playtest != nil {
-		playtest.lastFrame = frame
+		// Stamp this frame with its own transition, keeping the last good one
+		// when the mailbox is incomplete or malformed.
+		published.sceneExit = playtest.lastFrame.sceneExit
+		published.sceneExitStamped = len(playtest.sceneTargets) != 0
+		if target, ok := decodeScenePreviewExit(frame.Telemetry, playtest.sceneTargets); ok {
+			published.sceneExit = target
+		}
+		playtest.lastFrame = published
 		playtest.state.stepped(keys)
 	}
-	publishPreviewFrame(frames, frame)
+	publishPreviewFrame(frames, published)
 	return true, nil
 }
 
-func publishPreviewFrame(frames chan emulator.Frame, frame emulator.Frame) {
+func publishPreviewFrame(frames chan previewFrame, frame previewFrame) {
 	select {
 	case frames <- frame:
 	default:
@@ -662,8 +852,7 @@ func (g *Game) suspendPlaySession() {
 	}
 }
 
-// resumePlaySession continues an existing cartridge, or asynchronously builds
-// one when Develop is opened for the first time. The tab itself changes instantly.
+// resumePlaySession resumes an existing preview when Develop is opened.
 func (g *Game) resumePlaySession() {
 	g.runMu.Lock()
 	g.playKeys = 0
@@ -671,7 +860,7 @@ func (g *Game) resumePlaySession() {
 	g.playPendingTicks = 0
 	g.playLastSentKeys = 0
 	g.playPaused = false
-	busy := g.runBusy
+	busy, sceneExited := g.runBusy, g.playSceneExitTarget != ""
 	g.runMu.Unlock()
 	if g.playStop != nil {
 		g.playStart = time.Now()
@@ -681,10 +870,10 @@ func (g *Game) resumePlaySession() {
 	if g.playPCM != nil {
 		g.playPCM.Discard()
 	}
-	if g.playAudio != nil && !g.playtest.status.Paused {
+	if g.playAudio != nil && !g.playtest.status.Paused && !sceneExited {
 		g.playAudio.Play()
 	}
-	if g.playStop == nil && !busy {
+	if g.sceneEditor == nil && g.playStop == nil && !busy {
 		g.startRun()
 	}
 }
@@ -703,9 +892,13 @@ func (g *Game) stopPlayback() {
 	g.playPaused = false
 	g.playRunID = 0
 	g.playLessonEntry = ""
+	g.playSceneExitTarget = ""
 	g.runMu.Unlock()
 	g.playTelemetry = emulator.Telemetry{}
 	g.playTelemetrySeq = 0
+	g.playDisplayClock = false
+	g.playScenePreviewTargets = nil
+	g.playCPUSamples = 0
 	if g.playStop != nil {
 		close(g.playStop)
 		g.playStop = nil
@@ -728,6 +921,7 @@ func (g *Game) stopPlayback() {
 }
 
 func (g *Game) closePlayMode() {
+	g.stopRoomPlay()
 	if g.romExport.cancel != nil {
 		g.romExport.cancel()
 	}

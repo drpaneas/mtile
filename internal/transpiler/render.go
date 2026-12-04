@@ -49,12 +49,20 @@ func (g *generator) render() string {
 	g.renderFunctions(&b)
 	b.line("")
 	g.renderTableImages(&b)
-	g.renderMain(&b)
+	if g.opts.Mode0SceneBank {
+		g.renderSceneBank(&b)
+	} else {
+		g.renderMain(&b)
+	}
 	return b.String()
 }
 
 func (g *generator) renderHelpers(b *sourceBuilder) {
 	renderConstantDivisionHelpers(b)
+	if g.mode0TextBufferWords > 0 {
+		b.line("func gluPrintMode0V(c *rt.Context,s,x,y,color rt.Value,group int,roots ...rt.Value) int { old:=c.BeginMode0TextGroup(group); result:=gluPrintV(c,s,x,y,color,roots...); c.EndMode0TextGroup(old); return result }")
+		b.line("func gluPrintMode0StaticV(c *rt.Context,s,x,y,color rt.Value,group int) int { old:=c.BeginMode0TextGroup(group); result:=c.PrintStaticV(s,x,y,color); c.EndMode0TextGroup(old); return result }")
+	}
 	// This variadic root walker includes heap initialization and failure
 	// cleanup. Keep it shared instead of duplicating those cold paths into
 	// every IWRAM loop and generated allocation helper after LLVM inlining.
@@ -120,12 +128,18 @@ func (g *generator) renderGame(b *sourceBuilder) {
 	}
 	b.line("//go:section .rodata")
 	mapCells := len(g.mapCompact)
-	b.line(fmt.Sprintf("var mapROM = [ %d ]uint16{%s}", mapCells, u16Literal(g.mapCompact, mapCells)))
+	if n := len(g.mapChunkIndex); n != 0 {
+		// Pooled scenes keep only their chunk index; the shared pool is linked
+		// once by the scene shell.
+		b.line(fmt.Sprintf("var mapChunkIndexROM = [ %d ]uint16{%s}", n, u16Literal(g.mapChunkIndex, n)))
+	} else {
+		b.line(fmt.Sprintf("var mapROM = [ %d ]uint16{%s}", mapCells, u16Literal(g.mapCompact, mapCells)))
+	}
 	b.line("//go:section .rodata")
 	b.line(fmt.Sprintf("var flagROM = [ %d ]byte{%s}", g.spriteN, byteLiteral(g.opts.Flags, g.spriteN)))
 	g.renderTileLinkTables(b)
 	poseIndex, poseParts := g.opts.PoseIndex, g.opts.PoseParts
-	if g.poseOBJResident != nil && len(g.poseOBJResident.palettes) != 0 {
+	if g.poseOBJResident != nil && len(g.poseOBJResident.palettes) != 0 && len(g.opts.PoseVariantNames) != 0 {
 		// Hardware variants share canonical geometry as well as pixels.
 		poseIndex = append([]runtimeapi.PoseRange(nil), poseIndex...)
 		count, end := g.opts.PoseVariantBaseCount, 0
@@ -155,19 +169,134 @@ func (g *generator) renderGame(b *sourceBuilder) {
 	}
 	if len(g.mode0TextKeys) != 0 {
 		b.line("//go:section .rodata")
-		b.line(fmt.Sprintf("var mode0TextKeysROM = [%d]uint16{%s}", len(g.mode0TextKeys), u16Literal(g.mode0TextKeys, len(g.mode0TextKeys))))
-		b.line("//go:section .rodata")
-		b.line(fmt.Sprintf("var mode0TextTilesROM = [%d]uint32{%s}", len(g.mode0TextTiles), u32Literal(g.mode0TextTiles, len(g.mode0TextTiles))))
+		b.line(fmt.Sprintf("var mode0TextKeysROM = [%d]uint32{%s}", len(g.mode0TextKeys), u32Literal(g.mode0TextKeys, len(g.mode0TextKeys))))
+		if g.mode0TextBufferWords == 0 {
+			b.line("//go:section .rodata")
+			b.line(fmt.Sprintf("var mode0TextTilesROM = [%d]uint32{%s}", len(g.mode0TextTiles), u32Literal(g.mode0TextTiles, len(g.mode0TextTiles))))
+		}
+
 	}
-	if len(g.opts.Palette) == 256 && !g.paletteIsDefault {
+	if len(g.mode0TextObjectPalettes) > 0 {
 		b.line("//go:section .rodata")
-		b.line(fmt.Sprintf("var paletteROM = [256]uint16{%s}", u16Literal(g.opts.Palette, 256)))
+		b.line(fmt.Sprintf("var mode0TextObjectPalettesROM = [%d]uint8{%s}", len(g.mode0TextObjectPalettes), byteLiteral(g.mode0TextObjectPalettes, len(g.mode0TextObjectPalettes))))
+	}
+	if g.mode0TextBufferWords > 0 {
+		b.line(fmt.Sprintf("//go:section .ewram\nvar mode0TextBuffer [%d]uint32", g.mode0TextBufferWords))
+		b.line("//go:section .ewram\nvar mode0TextCanvas [4800]uint32")
+		b.line("//go:section .rodata")
+		b.line(fmt.Sprintf("var mode0TextRowsROM = [%d]uint32{%s}", len(g.mode0TextRows), u32Literal(g.mode0TextRows, len(g.mode0TextRows))))
+		b.line("//go:section .rodata")
+		b.line(fmt.Sprintf("var mode0TextPalettesROM = [256]uint8{%s}", byteLiteral(g.mode0TextPalettes, 256)))
+	}
+	if g.opts.Mode0SceneBank || len(g.opts.Palette) == 256 && !g.paletteIsDefault {
+		palette := g.opts.Palette
+		if len(palette) == 0 {
+			canonical := assetsync.CanonicalPaletteROM()
+			palette = canonical[:]
+		}
+		b.line("//go:section .rodata")
+		b.line(fmt.Sprintf("var paletteROM = [256]uint16{%s}", u16Literal(palette, 256)))
 	}
 
 	if g.nativeAudioEnabled {
 		b.line(g.nativeAudioDecl)
 	}
 	b.line("")
+	if !g.opts.Mode0SceneBank {
+		g.renderCartridgeMemory(b, mapCells)
+	}
+	if g.nativeAudioEnabled {
+		b.line("//go:section .ewram\nvar nativeAudioController audio.Controller")
+	}
+	if g.directAudioEnabled() {
+		g.renderDirectAudioStorage(b)
+	}
+	if g.bgAnimEnabled() {
+		g.renderBGAnimHelpers(b)
+	}
+	b.line("")
+	b.line("type Game struct {")
+	hasSceneArray := false
+	for _, name := range g.globals {
+		if g.numericRecords[name] != nil || g.numericConstants[name] != nil {
+			continue
+		}
+		if info := g.numericArrays[name]; g.sceneNumberArray(info) {
+			b.line(fmt.Sprintf("\t%s [%d]rt.Number", g.globalGo[name], info.length))
+			hasSceneArray = true
+		} else if g.globalKinds[name] == monoNumber {
+			b.line("\t" + g.globalGo[name] + " rt.Number")
+		} else {
+			b.line("\t" + g.globalGo[name] + " rt.Value")
+		}
+	}
+	for _, record := range g.numericRecordOrder {
+		for _, field := range record.fieldOrder {
+			b.line("\t" + numericRecordMember(record, field) + " rt.Number")
+		}
+	}
+	for _, name := range g.statics {
+		b.line("\t" + g.staticGo[name] + " rt.Value")
+	}
+	for i := 0; i < g.fieldCacheN; i++ {
+		b.line(fmt.Sprintf("\t_gluField%d rt.TableFieldCache", i))
+	}
+	b.line("}")
+	b.line("")
+	if hasSceneArray {
+		b.line("func gluSceneNumberArrayGet(numbers []rt.Number, index int) rt.Number {")
+		b.line("\tif index < 1 || index > len(numbers) { return 0 }")
+		b.line("\treturn numbers[index-1]")
+		b.line("}")
+		b.line("func gluSceneNumberArraySet(numbers []rt.Number, index int, value rt.Number) {")
+		b.line("\tif index >= 1 && index <= len(numbers) { numbers[index-1] = value }")
+		b.line("}")
+		b.line("")
+	}
+	b.line("type Runnable interface { Init(*rt.Context); Update(*rt.Context); Draw(*rt.Context) }")
+	b.line("var _ Runnable = (*Game)(nil)")
+	b.line("")
+	b.line("func (g *Game) Init(c *rt.Context) {")
+	if g.opts.Mode0SceneBank {
+		b.line("\t*g = Game{}")
+	} else {
+		b.line("\tif !c.SetFont(&projectFontROM) { panic(\"invalid project font\") }")
+	}
+	for _, s := range g.statics {
+		b.line("\tg." + g.staticGo[s] + " = c.InternStatic(" + strconv.Quote(s) + ")")
+	}
+	for _, name := range g.globals {
+		if g.numericRecords[name] != nil || g.numericConstants[name] != nil {
+			continue
+		}
+		if g.heapEnabled && g.globalKinds[name] == monoValue {
+			b.line("\tc.RegisterGlobal(&g." + g.globalGo[name] + ")")
+		}
+	}
+	g.current = nil
+	for _, stmt := range g.chunk.Body {
+		if _, ok := stmt.(*luaparser.FunctionDeclStmt); !ok {
+			g.emitStmt(b, stmt, 1)
+		}
+	}
+	if fn := g.funcs["_init"]; fn != nil {
+		b.line("\tg." + fn.goName + "(c)")
+	}
+	b.line("}")
+	b.line("")
+	for _, key := range []string{"_update", "_draw"} {
+		name := map[string]string{"_update": "Update", "_draw": "Draw"}[key]
+		b.line("func (g *Game) " + name + "(c *rt.Context) {")
+		if fn := g.funcs[key]; fn != nil {
+			b.line("\tg." + fn.goName + "(c)")
+		}
+		b.line("}")
+		b.line("")
+	}
+	g.current = nil
+}
+
+func (g *generator) renderCartridgeMemory(b *sourceBuilder, mapCells int) {
 	if g.sheetMutable {
 		b.line(fmt.Sprintf("//go:section .ewram\nvar sheetRAM [%d]byte", g.opts.SheetW*g.opts.SheetH))
 	} else {
@@ -213,74 +342,6 @@ func (g *generator) renderGame(b *sourceBuilder) {
 		b.line("//go:section .debug_mailbox\nvar debugMailbox rt.DebugMailbox")
 	}
 
-	if g.nativeAudioEnabled {
-		b.line("//go:section .ewram\nvar nativeAudioController audio.Controller")
-	}
-	if g.directAudioEnabled() {
-		g.renderDirectAudioStorage(b)
-	}
-	b.line("")
-	b.line("type Game struct {")
-	for _, name := range g.globals {
-		if g.numericRecords[name] != nil || g.numericConstants[name] != nil {
-			continue
-		}
-		if g.globalKinds[name] == monoNumber {
-			b.line("\t" + g.globalGo[name] + " rt.Number")
-		} else {
-			b.line("\t" + g.globalGo[name] + " rt.Value")
-		}
-	}
-	for _, record := range g.numericRecordOrder {
-		for _, field := range record.fieldOrder {
-			b.line("\t" + numericRecordMember(record, field) + " rt.Number")
-		}
-	}
-	for _, name := range g.statics {
-		b.line("\t" + g.staticGo[name] + " rt.Value")
-	}
-	for i := 0; i < g.fieldCacheN; i++ {
-		b.line(fmt.Sprintf("\t_gluField%d rt.TableFieldCache", i))
-	}
-	b.line("}")
-	b.line("")
-	b.line("type Runnable interface { Init(*rt.Context); Update(*rt.Context); Draw(*rt.Context) }")
-	b.line("var _ Runnable = (*Game)(nil)")
-	b.line("")
-	b.line("func (g *Game) Init(c *rt.Context) {")
-	b.line("\tif !c.SetFont(&projectFontROM) { panic(\"invalid project font\") }")
-	for _, s := range g.statics {
-		b.line("\tg." + g.staticGo[s] + " = c.InternStatic(" + strconv.Quote(s) + ")")
-	}
-	for _, name := range g.globals {
-		if g.numericRecords[name] != nil || g.numericConstants[name] != nil {
-			continue
-		}
-		if g.heapEnabled && g.globalKinds[name] == monoValue {
-			b.line("\tc.RegisterGlobal(&g." + g.globalGo[name] + ")")
-		}
-	}
-	g.current = nil
-	for _, stmt := range g.chunk.Body {
-		if _, ok := stmt.(*luaparser.FunctionDeclStmt); !ok {
-			g.emitStmt(b, stmt, 1)
-		}
-	}
-	if fn := g.funcs["_init"]; fn != nil {
-		b.line("\tg." + fn.goName + "(c)")
-	}
-	b.line("}")
-	b.line("")
-	for _, key := range []string{"_update", "_draw"} {
-		name := map[string]string{"_update": "Update", "_draw": "Draw"}[key]
-		b.line("func (g *Game) " + name + "(c *rt.Context) {")
-		if fn := g.funcs[key]; fn != nil {
-			b.line("\tg." + fn.goName + "(c)")
-		}
-		b.line("}")
-		b.line("")
-	}
-	g.current = nil
 }
 
 func (g *generator) renderFunctions(b *sourceBuilder) {
@@ -301,10 +362,14 @@ func (g *generator) haltStatement(reason string) string {
 	return "for {}"
 }
 
-func (g *generator) renderMain(b *sourceBuilder) {
+func (g *generator) renderAssetImage(b *sourceBuilder) {
 	b.line("var cartImage = rt.AssetImage{")
 	b.line("\t\tSheetW: SheetW, SheetH: SheetH, SpriteCols: SpriteCols, SpriteRows: SpriteRows, SpriteN: SpriteN,")
-	b.line("\t\tMapW: MapW, MapH: MapH, MapLayers: MapLayers, MapPlaneMask: MapPlaneMask, MapStreaming: MapStreaming, SheetReadOnly: SheetReadOnly, Sheet: sheetROM[:], Map: mapROM[:], Flags: flagROM[:],")
+	mapStorage := "Map: mapROM[:],"
+	if len(g.mapChunkIndex) != 0 {
+		mapStorage = "MapChunkIndex: mapChunkIndexROM[:],"
+	}
+	b.line("\t\tMapW: MapW, MapH: MapH, MapLayers: MapLayers, MapPlaneMask: MapPlaneMask, MapStreaming: MapStreaming, SheetReadOnly: SheetReadOnly, Sheet: sheetROM[:], " + mapStorage + " Flags: flagROM[:],")
 	b.line("\t\tPoseIndex: poseIndexROM[:], PoseParts: posePartROM[:],")
 	b.line(fmt.Sprintf("\t\tPoseVariantBaseCount: %d, PoseVariantNames: poseVariantNamesROM,", g.opts.PoseVariantBaseCount))
 	b.line("\t\tAnimationClips: animationClipROM[:], AnimationFrames: animationFrameROM[:],")
@@ -314,6 +379,9 @@ func (g *generator) renderMain(b *sourceBuilder) {
 			b.line(fmt.Sprintf("\t\tPoseOBJResident: poseOBJResidentROM[:], PoseOBJResidentBase: %d, PoseOBJPalettes: poseOBJPalettesROM[:],", g.poseOBJResident.base))
 		}
 	}
+	if len(g.mode0TextObjectPalettes) > 0 {
+		b.line("PoseOBJPalettes: mode0TextObjectPalettesROM[:],")
+	}
 	if g.objSpriteN > 0 {
 		b.line("\t\tObjSheetW: ObjSheetW, ObjSheetH: ObjSheetH, ObjSpriteCols: ObjSpriteCols, ObjSpriteRows: ObjSpriteRows, ObjSpriteN: ObjSpriteN,")
 		b.line("\t\tObjSheet: objSheetROM.Pixels[:], ObjSheetIndex: objSheetIndexROM[:],")
@@ -322,6 +390,10 @@ func (g *generator) renderMain(b *sourceBuilder) {
 		b.line("\t\tSheetIndex: sheetIndexROM[:],")
 	}
 	b.line("}")
+}
+
+func (g *generator) renderMain(b *sourceBuilder) {
+	g.renderAssetImage(b)
 	b.line("func main() {")
 	if g.opts.Debug {
 		b.line("\trt.DebugLog(\"Cartridge preview started\")")
@@ -364,26 +436,24 @@ func (g *generator) renderMain(b *sourceBuilder) {
 	b.line("\tctx.InitHardware()")
 	if len(g.mode0TextKeys) != 0 {
 		b.line("\tif !ctx.SetFont(&projectFontROM) { panic(\"invalid project font\") }")
-		b.line("\tif !ctx.LoadMode0TextAtlas(mode0TextKeysROM[:], mode0TextTilesROM[:]) { " + g.haltStatement("Text tiles could not be initialized. Rebuild the project or select Mode 4.") + " }")
+		load := "ctx.LoadMode0TextAtlas(mode0TextKeysROM[:], mode0TextTilesROM[:])"
+		if len(g.mode0TextPalettes) > 0 {
+			load = "ctx.ConfigureMode0PackedText(mode0TextBuffer[:], mode0TextCanvas[:], mode0TextPalettesROM[:], mode0TextKeysROM[:], mode0TextRowsROM[:])"
+		}
+		b.line("\tif !" + load + " { " + g.haltStatement("Text tiles could not be initialized. Rebuild the project.") + " }")
 	}
-	if g.timeEnabled {
+	if g.opts.FrameClock == "display" {
+		// Poll-based services such as the save reminder also need this clock
+		// when the source never calls time() or reads game input.
+		b.line("\tctx.SetTickRate(60)")
+	} else if g.timeEnabled {
 		b.line("\tctx.SetTickRate(30)")
 	}
 	if g.opts.Debug {
 		b.line("\tctx.SetProfiling(true)")
 	}
 
-	if g.nativeAudioEnabled {
-		settings := g.opts.NativeAudio.Settings
-		b.line("\tif !nativeAudioController.Init(audio.ProfilePSG) { " + g.haltStatement("Sound could not be initialized. Stop and reload the preview.") + " }")
-		b.line(fmt.Sprintf("\tif !nativeAudioController.ConfigureOutput(%d, %d, %s) { %s }", settings.LeftLevel, settings.RightLevel, transpilerPSGRatioGoName(settings.PSGRatio), g.haltStatement("Sound output settings were rejected. Check the project's audio settings.")))
-		b.line("\tif !nativeAudioController.Bind(audio.Library{Sounds: nativeSoundROM[:], Clips: nativeClipROM[:], Parts: nativePartROM[:], Songs: nativeSongROM[:]}) { " + g.haltStatement("Sound assets were rejected. Check sounds.json and music.json, then rebuild.") + " }")
-		b.line("\tctx.AttachNativeAudio(&nativeAudioController)")
-	}
-	if g.directAudioEnabled() {
-		b.line("\tif !pcmAudioController.Init(pcmBankROM[:],pcmMusicIDs[:],pcmSampleIDs[:]) { " + g.haltStatement("Imported audio could not start. Run mtile import-audio and rebuild.") + " }")
-		b.line("\tctx.AttachPCMAudio(&pcmAudioController)")
-	}
+	g.renderAudioInit(b)
 	if g.saveEnabled() {
 		b.line("\tctx.AttachSaveMemory(&saveMemory)")
 	}
@@ -400,17 +470,24 @@ func (g *generator) renderMain(b *sourceBuilder) {
 		b.line("\tctx.FinalizeInitHardware()")
 	}
 
-	if g.nativeAudioEnabled {
-		b.line("\tif !nativeAudioController.Start() { " + g.haltStatement("The sound timer could not start. Stop and reload the preview.") + " }")
-	}
+	g.renderAudioStart(b)
 	b.line("\tfor {")
-	b.line("\t\t// One iteration = exactly two display frames (about 30 Hz).")
-	b.line("\t\t// The LCD always scans at 59.73 Hz;")
-	b.line("\t\t// each rendered image is shown for two whole scans. PaceFrame30")
-	b.line("\t\t// waits on LCD events with HALT after update/draw, so")
-	b.line("\t\t// the flip always lands in the second frame's VBlank - a fast")
-	b.line("\t\t// iteration can never flip one frame early and alternate cadence.")
-	b.line("\t\tctx.BeginFramePace()")
+	if g.opts.FrameClock == "display" && g.opts.Renderer == RendererMode0 {
+		b.line("\t\t// Stage one update during visible scan; commit only inside safe VBlank.")
+		b.line("\t\tctx.BeginMode0DisplayFrame()")
+	} else if g.opts.FrameClock == "display" {
+		b.line("\t\t// Poll/update/draw/flip in one VBlank, before the following scan.")
+		b.line("\t\t// Each physical display frame owns its own input sample.")
+		b.line("\t\tctx.BeginDisplayFrame()")
+	} else {
+		b.line("\t\t// One iteration = exactly two display frames (about 30 Hz).")
+		b.line("\t\t// The LCD always scans at 59.73 Hz;")
+		b.line("\t\t// each rendered image is shown for two whole scans. PaceFrame30")
+		b.line("\t\t// waits on LCD events with HALT after update/draw, so")
+		b.line("\t\t// the flip always lands in the second frame's VBlank - a fast")
+		b.line("\t\t// iteration can never flip one frame early and alternate cadence.")
+		b.line("\t\tctx.BeginFramePace()")
+	}
 	b.line("\t\tctx.PollInput()")
 	b.line("\t\tctx.PollPauseMenu()")
 	b.line("\t\tpaused := ctx.PauseActive()")
@@ -428,9 +505,15 @@ func (g *generator) renderMain(b *sourceBuilder) {
 	b.line("\t\tgame.Draw(&ctx)")
 	b.line("\t\tctx.EndProfilePhase(rt.ProfileDraw)")
 
-	b.line("\t\t// Finish renderer work off screen: Mode 4 already drew on the hidden")
-	b.line("\t\t// page, so nothing tears, and update+draw own the full two-frame")
-	b.line("\t\t// window (~562k cycles) minus only the flip itself.")
+	if g.opts.FrameClock == "display" && g.opts.Renderer == RendererMode0 {
+		b.line("\t\t// Prepare CPU shadows before the next independently guarded VBlank commit.")
+	} else if g.opts.FrameClock == "display" {
+		b.line("\t\t// Finish hidden-page work inside this VBlank (~84k cycles total).")
+	} else {
+		b.line("\t\t// Finish renderer work off screen: Mode 4 already drew on the hidden")
+		b.line("\t\t// page, so nothing tears, and update+draw own the full two-frame")
+		b.line("\t\t// window (~562k cycles) minus only the flip itself.")
+	}
 	b.line("\t\tctx.PrepareRender()")
 
 	if g.heapEnabled {
@@ -438,9 +521,20 @@ func (g *generator) renderMain(b *sourceBuilder) {
 	}
 	b.line("\t\t}")
 	b.line("\t\tif paused { ctx.PreparePauseMenu() }")
-	b.line("\t\tctx.PaceFrame30()")
-	b.line("\t\tctx.WaitForPresentWindow()")
-	b.line("\t\tif paused { ctx.PresentPauseMenu() } else { ctx.PresentRender() }")
+	if g.opts.FrameClock == "display" && g.opts.Renderer == RendererMode0 {
+		b.line("\t\tctx.PrepareMode0DisplayPresent()")
+		b.line("\t\tctx.WaitForPresentWindow()")
+		b.line("\t\tif paused { ctx.PresentPauseMenu() } else { ctx.PresentRender() }")
+	} else if g.opts.FrameClock == "display" {
+		b.line("\t\t// An over-budget lesson must not flip a page during a visible scan.")
+		b.line("\t\tif ctx.CanPresentDisplayFrame() {")
+		b.line("\t\t\tif paused { ctx.PresentPauseMenu() } else { ctx.PresentRender() }")
+		b.line("\t\t}")
+	} else {
+		b.line("\t\tctx.PaceFrame30()")
+		b.line("\t\tctx.WaitForPresentWindow()")
+		b.line("\t\tif paused { ctx.PresentPauseMenu() } else { ctx.PresentRender() }")
+	}
 	if g.opts.Debug {
 		if g.heapEnabled {
 			b.line("\t\tdebugMailbox.Begin(ctx.DebugSnapshot())")
@@ -480,10 +574,38 @@ func (g *generator) renderMain(b *sourceBuilder) {
 		}
 		b.line("\t\tdebugMailbox.End()")
 	}
-	b.line("\t\tctx.EndFramePace30()")
+	if g.opts.FrameClock == "display" && g.opts.Renderer == RendererMode0 {
+		b.line("\t\tctx.EndMode0DisplayFrame()")
+	} else if g.opts.FrameClock == "display" {
+		b.line("\t\t// Include debug publication in the deadline measurement; mailbox")
+		b.line("\t\t// statistics describe the preceding fully completed update.")
+		b.line("\t\tctx.EndDisplayFrame()")
+	} else {
+		b.line("\t\tctx.EndFramePace30()")
+	}
 	b.line("\t\tctx.WaitVDraw()")
 	b.line("\t}")
 	b.line("}")
+}
+
+func (g *generator) renderAudioInit(b *sourceBuilder) {
+	if g.nativeAudioEnabled {
+		settings := g.opts.NativeAudio.Settings
+		b.line("\tif !nativeAudioController.Init(audio.ProfilePSG) { " + g.haltStatement("Sound could not be initialized. Stop and reload the preview.") + " }")
+		b.line(fmt.Sprintf("\tif !nativeAudioController.ConfigureOutput(%d, %d, %s) { %s }", settings.LeftLevel, settings.RightLevel, transpilerPSGRatioGoName(settings.PSGRatio), g.haltStatement("Sound output settings were rejected. Check the project's audio settings.")))
+		b.line("\tif !nativeAudioController.Bind(audio.Library{Sounds: nativeSoundROM[:], Clips: nativeClipROM[:], Parts: nativePartROM[:], Songs: nativeSongROM[:]}) { " + g.haltStatement("Sound assets were rejected. Check sounds.json and music.json, then rebuild.") + " }")
+		b.line("\tctx.AttachNativeAudio(&nativeAudioController)")
+	}
+	if g.directAudioEnabled() {
+		b.line("\tif !pcmAudioController.Init(pcmBankROM[:],pcmMusicIDs[:],pcmSampleIDs[:]) { " + g.haltStatement("Imported audio could not start. Run mtile import-audio and rebuild.") + " }")
+		b.line("\tctx.AttachPCMAudio(&pcmAudioController)")
+	}
+}
+
+func (g *generator) renderAudioStart(b *sourceBuilder) {
+	if g.nativeAudioEnabled {
+		b.line("\tif !nativeAudioController.Start() { " + g.haltStatement("The sound timer could not start. Stop and reload the preview.") + " }")
+	}
 }
 
 func transpilerPSGRatioGoName(ratio int) string {

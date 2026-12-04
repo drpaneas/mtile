@@ -12,7 +12,6 @@ import (
 	"github.com/drpaneas/mtile/internal/assetsync"
 	"github.com/drpaneas/mtile/internal/lint"
 	"github.com/drpaneas/mtile/internal/luaparser"
-	"github.com/drpaneas/mtile/internal/sourcebundle"
 	"github.com/drpaneas/mtile/internal/transpiler"
 )
 
@@ -51,6 +50,10 @@ type ProjectAnalysis struct {
 // real project assets and runs code generation for semantic validation, but
 // never writes generated files, discovers TinyGo, or invokes the linker.
 func (s Service) CheckProject(projectDir string, overlay map[string]string) ProjectAnalysis {
+	return s.checkProject(projectDir, overlay, nil)
+}
+
+func (s Service) checkProject(projectDir string, overlay map[string]string, scene *SceneEditorProject) ProjectAnalysis {
 	result := ProjectAnalysis{}
 	entry := GameFileName
 	fail := func(err error, code string) ProjectAnalysis {
@@ -77,7 +80,7 @@ func (s Service) CheckProject(projectDir string, overlay map[string]string) Proj
 	if err != nil {
 		return fail(err, "PROJECT")
 	}
-	bundle, err := sourcebundle.ResolveWithOverlay(root, entry, overlay)
+	bundle, err := ResolveProjectSources(root, entry, overlay)
 	if err != nil {
 		return fail(err, "SOURCE")
 	}
@@ -86,7 +89,7 @@ func (s Service) CheckProject(projectDir string, overlay map[string]string) Proj
 		return fail(err, "SOURCE")
 	}
 	result.LintReady = true
-	result.SourceAnalysis, err = analyzeResolvedSources(bundle)
+	result.SourceAnalysis, err = analyzeResolvedSourcesWithBank(bundle, scene != nil)
 	if err != nil {
 		return fail(bundle.RemapError(err), "TRANSPILE")
 	}
@@ -97,11 +100,20 @@ func (s Service) CheckProject(projectDir string, overlay map[string]string) Proj
 	if s.tileCanvasExperiment && len(assets.TileLinks) != 0 {
 		return fail(errors.New("linked tiles (assets/tilelinks.json) are not supported by -experimental-tilecanvas; build with mode4 or mode0"), "ASSET")
 	}
-	_, report, err := transpiler.TranspileWithReport(bundle.Entry, bundle.Source, s.transpilerOptions(project, assets, renderer))
+	opts := s.transpilerOptions(project, assets, renderer)
+	if scene != nil {
+		opts.Mode0SceneBank, opts.Mode0SceneIDs = true, scene.sceneIDs
+		if err := bindSceneNativeAudio(assets, &opts, bundle, false, func() (*assetsync.NativeAudioAssets, error) {
+			return sceneNativeLibrary(scene.GroupDir, scene.projects)
+		}); err != nil {
+			return fail(err, "ASSET")
+		}
+	}
+	_, report, err := transpiler.TranspileWithReport(bundle.Entry, bundle.Source, opts)
 	if err != nil {
 		return fail(bundle.RemapError(err), "TRANSPILE")
 	}
-	if _, err := validateLinkedAssetFootprintForPlanes(assets, report.MapPlaneMask, report.NativeAudioLinked); err != nil {
+	if _, err := validateLinkedAssetFootprintForPlanes(assets, report.MapPlaneMask, report.NativeAudioLinked, report.PCMAudioLinked); err != nil {
 		return fail(err, "ASSET")
 	}
 	if report.Diagnostic != "" {

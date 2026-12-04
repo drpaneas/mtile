@@ -696,11 +696,12 @@ function probe() return max(7, color(3)) end
 
 func TestBuiltinResultAritiesAreExhaustivelyClassified(t *testing.T) {
 	zeroResults := map[string]bool{
-		"pause": true,
-		"cls":   true, "pset": true, "line": true, "rect": true, "rectfill": true,
-		"circ": true, "circfill": true, "spr": true, "sspr": true, "pspr": true, "anim": true, "map": true,
+		"scene": true, "pause": true,
+		"cls": true, "pset": true, "line": true, "rect": true, "rectfill": true,
+		"circ": true, "circfill": true, "spr": true, "sspr": true, "pspr": true, "anim": true, "animframe": true, "map": true,
 		"camera": true, "clip": true, "pal": true, "palt": true, "color": true,
 		"pvariant": true, "cursor": true, "sset": true, "fset": true, "mset": true, "srand": true,
+		"windowmask": true, "windowspan": true, "darkness": true, "bgcopy": true, "bganim": true,
 		"foreach": true, "sfx": true, "music": true, "sample": true, "pcm_music": true,
 		"gba_note": true, "gba_stop": true, "printh": true,
 	}

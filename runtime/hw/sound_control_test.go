@@ -4,6 +4,40 @@ package hw
 
 import "testing"
 
+func TestPausedOutputPreservesLiveRoutesAndHidesFIFOResetWrites(t *testing.T) {
+	ResetForTest()
+	ConfigurePSGOutput(6, 5, PSGMix50)
+	SetPSGActive(true)
+	RoutePSGChannel(1, SoundRouteRight)
+	ConfigureDirectSound(DirectSoundA, SoundRouteBoth, DirectSound100, DirectSoundTimer0)
+	SetSoundOutputPaused(true)
+	checkMuted := func() {
+		t.Helper()
+		if GetReg16(SOUNDCNT_L)&psgRouteMask != 0 ||
+			GetReg16(SOUNDCNT_H)&(soundARight|soundALeft|soundBRight|soundBLeft) != 0 {
+			t.Fatal("an output route is audible during pause")
+		}
+	}
+	checkMuted()
+	// A cue may finish or a pending stream may configure its FIFO at VBlank.
+	start := hostWriteN
+	DisableDirectSound(DirectSoundA)
+	ConfigureDirectSound(DirectSoundB, SoundRouteLeft, DirectSound50, DirectSoundTimer1)
+	RoutePSGChannel(2, SoundRouteBoth)
+	checkMuted()
+	for _, write := range hostWrites[start:hostWriteN] {
+		if write.Address == SOUNDCNT_H && write.Value&(soundARight|soundALeft|soundBRight|soundBLeft) != 0 {
+			t.Fatal("FIFO configuration briefly exposed a muted route")
+		}
+	}
+	SetSoundOutputPaused(false)
+	saved := ManagedSoundControlSnapshot()
+	if GetReg16(SOUNDCNT_L) != saved.ControlL || GetReg16(SOUNDCNT_H) != saved.ControlH ||
+		saved.FIFOA || !saved.FIFOB || !saved.PSG || GetReg16(SOUNDCNT_X) != soundMasterEnable {
+		t.Fatalf("resume lost an active route or restarted a finished cue: %+v", saved)
+	}
+}
+
 func TestManagedSoundControlPreservesPSGAndBothFIFOs(t *testing.T) {
 	ResetForTest()
 	if !ConfigurePSGOutput(7, 6, PSGMix100) || !RoutePSGChannel(1, SoundRouteBoth) ||

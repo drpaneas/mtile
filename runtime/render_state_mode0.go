@@ -10,11 +10,19 @@ const framebufferInVRAM = false
 // still compile; unlike Mode 4 it contributes no 38,400-byte EWRAM backing
 // store. mode0Screen mirrors two adjacent 32x32 regular-screen blocks.
 type renderState struct {
+	mode0RendererMetadata
+	mode0Screen mode0ScreenStorage
+}
+
+// Each map materializer clears its screen before populating an invalid
+// cache. Scene entry can invalidate every cache without writing 4 KiB of
+// shadow RAM per layer twice.
+type mode0RendererMetadata struct {
 	mode0SheetUploadState
+	mode0BGCopyState
 	framebuffer []byte
 	mode0ObjectState
 
-	mode0Screen    mode0ScreenStorage
 	mode0TileStage [64]byte
 	mode0TileDirty mode0TileDirtyStorage
 

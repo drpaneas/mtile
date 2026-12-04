@@ -1,8 +1,46 @@
 package assetsync
 
 import (
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
 	"testing"
 )
+
+func TestSharedFontMembershipAndLocalOverride(t *testing.T) {
+	root := t.TempDir()
+	scene := filepath.Join(root, "chapters", "game")
+	other := filepath.Dir(scene)
+	if err := os.MkdirAll(scene, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "scenes.json"), []byte(`{"scenes":[{"path":"chapters/game"}]}`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	f := fontBFixture()
+	f.Name, f.Advance = "small", 4
+	if err := SaveFont(root, f); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Join(root, "assets"), filepath.Join(root, "shared")); err != nil {
+		t.Fatal(err)
+	}
+	if names, err := ListFonts(scene); err != nil || !slices.Contains(names, f.Name) || !IsSharedFont(scene, f.Name) {
+		t.Fatalf("nested scene cannot select shared font: %v %v", names, err)
+	}
+	if _, err := LoadFont(other, f.Name); err == nil {
+		t.Fatal("undeclared directory inherited group font")
+	}
+	f.Advance = 8
+	if err := writeJSON(filepath.Join(scene, "assets", "fonts", "small.json"), f); err != nil {
+		t.Fatal(err)
+	}
+	if local, err := LoadFont(scene, f.Name); err != nil || local.Advance != 8 || IsSharedFont(scene, f.Name) {
+		t.Fatalf("local font did not take precedence: %v", err)
+	}
+}
 
 func contractFont() *Font {
 	f := &Font{Version: 1, Name: "test", CellWidth: 6, CellHeight: 8, Width: 4, Height: 5}
@@ -15,12 +53,55 @@ func contractFont() *Font {
 	}
 	return f
 }
+
+func TestFontAdvanceRoundTripAndROM(t *testing.T) {
+	dir := t.TempDir()
+	f := fontBFixture()
+	for _, advance := range []int{0, 1, 4, 6, 12} {
+		f.Advance = advance
+		if err := SaveFont(dir, f); err != nil {
+			t.Fatal(err)
+		}
+		saved, err := LoadFont(dir, f.Name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		font, err := CompileFont(saved)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := advance
+		if want == 0 {
+			want = 6
+		}
+		if saved.Advance != advance || font.CharAdvance() != want || font.Columns('A')[5] != 512 {
+			t.Fatalf("advance %d lost spacing or glyph pixels", advance)
+		}
+		decl := FontGoDeclaration(font)
+		if advance == 0 && strings.Contains(decl, "Advance:") ||
+			advance != 0 && !strings.Contains(decl, "Advance:"+strconv.Itoa(advance)) {
+			t.Fatalf("ROM declaration does not match advance %d", advance)
+		}
+	}
+	for _, invalid := range []int{-1, 13} {
+		f.Advance = invalid
+		if err := SaveFont(dir, f); err == nil {
+			t.Fatalf("saved invalid advance %d", invalid)
+		}
+	}
+	saved, err := LoadFont(dir, f.Name)
+	if err != nil || saved.Advance != 12 {
+		t.Fatal("invalid advance damaged the saved font")
+	}
+}
+
 func TestFontContract(t *testing.T) {
 	tests := []struct {
 		name   string
 		change func(*Font)
 	}{
 		{"version", func(f *Font) { f.Version = 2 }},
+		{"legacy advance", func(f *Font) { f.Advance = 4 }},
 		{"name traversal", func(f *Font) { f.Name = "../font" }},
 		{"cell width", func(f *Font) { f.CellWidth = 5 }},
 		{"cell height", func(f *Font) { f.CellHeight = 9 }},

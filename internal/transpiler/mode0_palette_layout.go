@@ -148,6 +148,9 @@ func mode0PaletteLayouts(opts Options, reachable []bool) (map[[2]int]mode0Palett
 }
 func mode0ObjectSourcePixel(opts Options, tile, x, y int) (byte, bool) {
 	width, height, sheet := opts.ObjSheetW, opts.ObjSheetH, opts.ObjSheet
+	if width == 0 {
+		width, height, sheet = opts.SheetW, opts.SheetH, opts.Sheet
+	}
 	if width < 8 || tile < 0 || tile >= width/8*(height/8) {
 		return 0, false
 	}

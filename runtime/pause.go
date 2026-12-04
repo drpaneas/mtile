@@ -1,13 +1,20 @@
 package runtime
 
-import "github.com/drpaneas/mtile/runtime/hw"
+import (
+	"github.com/drpaneas/mtile/runtime/audio"
+	"github.com/drpaneas/mtile/runtime/hw"
+)
 
 type pauseState struct {
 	video             pauseVideo
 	active, closing   bool
 	enabled           bool
+	audio             func(bool)
 	previous, blocked uint16
 }
+
+// SetPauseAudio connects the score transport to the system pause overlay.
+func (c *Context) SetPauseAudio(pause func(bool)) { c.pause.audio = pause }
 
 func (c *Context) PauseActive() bool { return c.pause.active }
 
@@ -56,6 +63,7 @@ func (c *Context) PollPauseMenu() {
 	}
 	if !p.active {
 		p.active, p.closing = true, false
+		audio.SetSystemPaused(true, c.pcmAudio, p.audio)
 		return
 	}
 	c.closePause(raw)
@@ -86,6 +94,7 @@ func (c *Context) PresentPauseMenu() {
 	if p.closing {
 		p.video.restore()
 		p.active, p.closing = false, false
+		audio.SetSystemPaused(false, c.pcmAudio, p.audio)
 	} else {
 		if !p.video.saved {
 			p.video.capture()

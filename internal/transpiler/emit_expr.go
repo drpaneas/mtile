@@ -169,8 +169,11 @@ func (g *generator) emitNumberExpr(expr luaparser.Expr) string {
 		}
 		return g.emitStableNumberRead(x)
 	case *luaparser.IndexExpr:
-		if name, _, ok := g.numericArrayIndex(x); ok {
+		if name, info, ok := g.numericArrayIndex(x); ok {
 			key := g.emitExpr(x.Key)
+			if g.sceneNumberArray(info) {
+				return "gluSceneNumberArrayGet(" + g.lookup(name) + "[:], (" + key + ").Int())"
+			}
 			if view := g.borrowedNumberArrays[name]; view != "" {
 				return view + ".Get((" + key + ").Int())"
 			}

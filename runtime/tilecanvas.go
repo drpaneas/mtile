@@ -180,10 +180,10 @@ func (c *Context) PresentRender() {
 //go:noinline
 //go:section .iwram
 func (c *Context) applyCanvasPalette() {
-	zero := c.palette[c.displayPal[0]]
-	backdrop := c.palette[c.displayPal[c.mode0Clear]]
+	zero := c.rendererColor(0)
+	backdrop := c.rendererColor(int(c.mode0Clear))
 	for i := 0; i < 256; i += 2 {
-		lo, hi := c.palette[c.displayPal[i]], c.palette[c.displayPal[i+1]]
+		lo, hi := c.rendererColor(i), c.rendererColor(i+1)
 		objLo, objHi := lo, hi
 		if byte(i) == c.canvasResult.opaqueZero {
 			objLo = zero

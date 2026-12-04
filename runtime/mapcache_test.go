@@ -241,6 +241,21 @@ func TestStreamingLayeredMapCacheKeysIncludeBackground(t *testing.T) {
 	if got := c.Mget(33, 17); got != 1 {
 		t.Fatalf("legacy Mget read %d, want BG0 value 1", got)
 	}
+	var warmed [MapCacheSlots]MapChunk
+	copy(warmed[:], ram.MapChunks)
+	c.MsetLayer(3, 4, 50, 2)
+	for i, chunk := range warmed {
+		if ram.MapChunks[i] != chunk {
+			t.Fatal("a distant sparse write displaced or touched a resident chunk")
+		}
+	}
+	_ = c.MgetLayer(3, 3, 50) // Load the new chunk after writing the edit.
+	if got := c.MgetLayer(3, 4, 50); got != 2 || c.LastMapError() != MapOK {
+		t.Fatalf("distant edit was lost when its chunk loaded: got %d, error %d", got, c.LastMapError())
+	}
+	if got := c.MgetLayer(2, 4, 50); got != 0 {
+		t.Fatalf("distant write changed another background: got %d", got)
+	}
 }
 
 func TestStreamingMapMsetSurvivesEvictionAndPreservesZeroEdits(t *testing.T) {

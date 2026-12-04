@@ -17,7 +17,7 @@ func TestFontBMode0AtlasStoresBothTileRows(t *testing.T) {
 		t.Fatal(err)
 	}
 	key := rt.Mode0TextGlyphKey('g', 7)
-	atlas := atlasFromMode0TextKeys([]uint16{key}, font)
+	atlas := atlasFromMode0TextKeys([]uint32{key}, font)
 	if len(atlas.tiles) != 32 {
 		t.Fatalf("B glyph needs two 64-byte tiles; got %d words", len(atlas.tiles))
 	}
@@ -34,16 +34,12 @@ func TestFontBMode0AtlasStoresBothTileRows(t *testing.T) {
 		}
 	}
 }
-func TestFontBMode0PairCapacityAndScanlineOverlap(t *testing.T) {
-	for _, count := range []int{16, 17} {
+func TestFontBMode0PairCapacityGrowsWithSelectedFont(t *testing.T) {
+	for _, count := range []int{16, 17, 40} {
 		source := strings.ReplaceAll(mode0TextColorCalls(count), `"A"`, `"g"`)
 		_, report, err := TranspileWithReport("font-b.lua", source, Options{Renderer: RendererMode0, SheetW: 8, SheetH: 8})
-		if count == 16 {
-			if err != nil || !report.Mode0Text {
-				t.Fatalf("16 pairs rejected: %v", err)
-			}
-		} else if err == nil || !strings.Contains(err.Error(), "16") {
-			t.Fatalf("17 glyphs must reject bounded 32-tile bank: %v", err)
+		if err != nil || !report.Mode0Text {
+			t.Fatalf("%d tall pairs rejected: %v", count, err)
 		}
 	}
 }
@@ -67,7 +63,7 @@ func TestFontBReservedSheetAliasesIncludeBothHalves(t *testing.T) {
 		sheet[i] = 9
 	}
 	key := rt.Mode0TextGlyphKey('A', 7)
-	rt.OverlayMode0TextSheetWithFont(sheet, w, h, []uint16{key}, &f)
+	rt.OverlayMode0TextSheetWithFont(sheet, w, h, []uint32{key}, &f)
 	pair := rt.BuildMode0GlyphTileWithFont(&f, 'A', 7)
 	for i := 0; i < 32; i++ {
 		id := rt.Mode0TextSheetBase + i

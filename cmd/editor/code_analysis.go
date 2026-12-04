@@ -20,6 +20,7 @@ func (g *Game) queueProjectCheck() {
 		return
 	}
 	g.codeAnalysisRevision++
+	g.queueSceneBG()
 	g.codeAnalysisDue = time.Now().Add(250 * time.Millisecond)
 	g.codeAnalysis = build.ProjectAnalysis{}
 	g.requestRender()
@@ -29,6 +30,7 @@ func (g *Game) pollProjectCheck(now time.Time) {
 	if g == nil || g.model == nil {
 		return
 	}
+	g.pollSceneBG(now)
 	if g.codeAnalysisResults == nil {
 		g.codeAnalysisResults = make(chan codeAnalysisResult, 1)
 	}
@@ -50,9 +52,15 @@ func (g *Game) pollProjectCheck(now time.Time) {
 	g.codeAnalysisBusy = true
 	g.codeAnalysisDue = time.Time{}
 	root, revision, overlay, results := g.model.Dir, g.codeAnalysisRevision, g.projectSourceOverlay(), g.codeAnalysisResults
-	entry := g.lessonEntry
+	entry, scene := g.lessonEntry, g.sceneEditor
 	go func() {
-		analysis := (build.Service{UseProjectRenderer: true, EntryOverride: entry}).CheckProject(root, overlay)
+		service := build.Service{UseProjectRenderer: true, EntryOverride: entry}
+		var analysis build.ProjectAnalysis
+		if scene != nil && entry == "" {
+			analysis = scene.CheckProject(service, overlay)
+		} else {
+			analysis = service.CheckProject(root, overlay)
+		}
 		results <- codeAnalysisResult{root, revision, analysis}
 	}()
 }

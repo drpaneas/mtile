@@ -69,6 +69,43 @@ func TestFontEditorLayout(t *testing.T) {
 		if fontButtonRect().X+fontButtonRect().W > size[0] {
 			t.Fatal("font button outside window")
 		}
+		if l.PreviewText.X+l.PreviewText.W > l.Narrower.X || l.Wider.X+l.Wider.W > l.Panel.X+l.Panel.W {
+			t.Fatal("advance controls do not fit beside preview text")
+		}
+	}
+}
+
+func TestFontEditorAdvanceUndoRedo(t *testing.T) {
+	g := newTestGame(t, 8, 8, 1, 1)
+	defer g.closeNativePerformance()
+	g.openFontEditor()
+	source := g.model.ActiveFont()
+	initial := len(g.undo.past)
+	g.adjustFontAdvance(-1)
+	if g.model.ActiveFont() != source || len(g.undo.past) != initial {
+		t.Fatal("spacing control edited a built-in font")
+	}
+	g.fontEditor.name = "compact"
+	g.fontAction("copy")
+	g.adjustFontAdvance(-1)
+	g.adjustFontAdvance(-1)
+	state, ok := g.undo.undo()
+	if !ok {
+		t.Fatal("advance undo unavailable")
+	}
+	g.restore(state)
+	if g.model.ActiveFont().Advance != 5 {
+		t.Fatal("spacing steps should undo individually")
+	}
+	state, ok = g.undo.redo()
+	if !ok {
+		t.Fatal("advance redo unavailable")
+	}
+	g.restore(state)
+	g.fontAction("save")
+	disk, err := assetsync.LoadFont(g.model.Dir, "compact")
+	if err != nil || disk.Advance != 4 || source.Advance != 0 {
+		t.Fatalf("saving the resized copy failed: %v", err)
 	}
 }
 

@@ -68,7 +68,7 @@ func TestRetiredEmulatorCannotConsumeActivePreviewInput(t *testing.T) {
 			}
 			stepper := &fakePlayStepper{}
 			pcm := emulator.NewPCMStream(100)
-			frames := make(chan emulator.Frame, 1)
+			frames := make(chan previewFrame, 1)
 
 			stepped, err := g.stepEmulator(stepper, pcm, frames, 1, nil)
 			if err != nil || stepped || stepper.calls != 0 {
@@ -89,7 +89,7 @@ func TestActivePreviewKeepsRunningWhileReplacementBuilds(t *testing.T) {
 	g := &Game{runID: 2, playRunID: 1, playKeys: emulator.KeyA, playReset: true}
 	stepper := &fakePlayStepper{}
 	pcm := emulator.NewPCMStream(100)
-	frames := make(chan emulator.Frame, 1)
+	frames := make(chan previewFrame, 1)
 
 	stepped, err := g.stepEmulator(stepper, pcm, frames, 1, nil)
 	if err != nil || !stepped || stepper.calls != 1 {

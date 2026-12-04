@@ -6,6 +6,19 @@ import (
 	"testing"
 )
 
+func TestPrintLiteralPunctuation(t *testing.T) {
+	for _, glyph := range []string{"-", "#", "~", "not", ")", "Ε"} {
+		chunk, err := ParseString("print.lua", "print("+strconv.Quote(glyph)+", 8, 16, 7)")
+		if err != nil {
+			t.Fatal(err)
+		}
+		args := chunk.Body[0].(*CallStmt).Call.Args
+		if len(args) != 4 || args[0].(*StringExpr).Value != glyph {
+			t.Fatalf("lost print literal %q", glyph)
+		}
+	}
+}
+
 func TestPoseLiteralNamesAndOptionalFlips(t *testing.T) {
 	for _, source := range []string{`pspr("hero_idle", x, y)`, `pspr("hero_idle", x, y, true)`, `pspr(("hero_idle"), x, y, false, true)`} {
 		chunk, err := ParseString("pose.lua", source)
@@ -998,5 +1011,192 @@ func TestPrintPreservesUTF8AndControlBytes(t *testing.T) {
 		if literal.Value != text || literal.Pos().Source != "font.lua" {
 			t.Fatalf("text=%q", literal.Value)
 		}
+	}
+}
+
+func TestSelectedFontUTF8NumericConcatPrint(t *testing.T) {
+	chunk, err := ParseString("text.lua", `function _draw() print("Ελλάδα Grüße: " .. tostr(score),12,24,7) end`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fn := chunk.Body[0].(*FunctionDeclStmt)
+	call := fn.Body.Body[0].(*CallStmt).Call
+	if len(call.Args) != 4 {
+		t.Fatal("print argument shape")
+	}
+	concat, ok := call.Args[0].(*BinaryExpr)
+	if !ok || concat.Op != OpConcat {
+		t.Fatal("numeric text concat was lost")
+	}
+	literal, ok := concat.Left.(*StringExpr)
+	if !ok || literal.Value != "Ελλάδα Grüße: " {
+		t.Fatal("UTF-8 literal was changed")
+	}
+	if call.Pos().Line != 1 {
+		t.Fatal("source position was lost")
+	}
+}
+
+// Lua 5.4 per-name local attributes. Only <const> is accepted, and it is
+// recorded in LocalAssignStmt.Const, which stays nil for every declaration
+// spelling that existing Mtile sources already use.
+
+func mustLocalAssign(t *testing.T, src string) *LocalAssignStmt {
+	t.Helper()
+	chunk, err := ParseString("attributes.lua", src)
+	if err != nil {
+		t.Fatalf("ParseString(%q) = %v", src, err)
+	}
+	if len(chunk.Body) != 1 {
+		t.Fatalf("statements = %d, want 1 in %q", len(chunk.Body), src)
+	}
+	local, ok := chunk.Body[0].(*LocalAssignStmt)
+	if !ok {
+		t.Fatalf("statement = %T, want local assignment in %q", chunk.Body[0], src)
+	}
+	return local
+}
+
+func TestParseLocalConstAttribute(t *testing.T) {
+	tests := []struct {
+		name   string
+		src    string
+		names  []string
+		cons   []bool
+		values int
+	}{
+		{"single const", "local a <const> = 1", []string{"a"}, []bool{true}, 1},
+		{"tight spacing", "local a<const> = 1", []string{"a"}, []bool{true}, 1},
+		{"no initializer", "local a <const>", []string{"a"}, []bool{true}, 0},
+		{"plain stays nil", "local a = 1", []string{"a"}, nil, 1},
+		{"plain list stays nil", "local a, b = 1, 2", []string{"a", "b"}, nil, 2},
+		{"plain uninitialized stays nil", "local a, b", []string{"a", "b"}, nil, 0},
+		{"first of two", "local a <const>, b = 1, 2", []string{"a", "b"}, []bool{true, false}, 2},
+		{"last of two", "local a, b <const> = 1, 2", []string{"a", "b"}, []bool{false, true}, 2},
+		{"all const", "local a <const>, b <const> = 1, 2", []string{"a", "b"}, []bool{true, true}, 2},
+		{"mixed three from one call", "local a, b <const>, c = f()", []string{"a", "b", "c"}, []bool{false, true, false}, 1},
+		{"mixed without values", "local a <const>, b", []string{"a", "b"}, []bool{true, false}, 0},
+		{"fewer values than names", "local a <const>, b <const> = 1", []string{"a", "b"}, []bool{true, true}, 1},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			local := mustLocalAssign(t, test.src)
+			if strings.Join(local.Names, ",") != strings.Join(test.names, ",") {
+				t.Fatalf("names = %v, want %v", local.Names, test.names)
+			}
+			if len(local.Values) != test.values {
+				t.Fatalf("values = %d, want %d", len(local.Values), test.values)
+			}
+			if test.cons == nil {
+				if local.Const != nil {
+					t.Fatalf("Const = %v, want nil for an attribute-free declaration", local.Const)
+				}
+				return
+			}
+			if len(local.Const) != len(local.Names) {
+				t.Fatalf("Const = %v, want one entry per name (%d)", local.Const, len(local.Names))
+			}
+			for i, want := range test.cons {
+				if local.Const[i] != want {
+					t.Fatalf("Const[%d] (%s) = %v, want %v", i, local.Names[i], local.Const[i], want)
+				}
+			}
+		})
+	}
+}
+
+func TestParseLocalAttributeRejections(t *testing.T) {
+	tests := []struct {
+		name string
+		src  string
+		want string
+	}{
+		{"close", "local a <close> = f()", "<close> is unsupported"},
+		{"close without value", "local a <close>", "<close> is unsupported"},
+		{"unknown", "local a <frozen> = 1", "unknown local attribute <frozen>"},
+		{"unknown on later name", "local a, b <frozen> = 1, 2", "unknown local attribute <frozen>"},
+		{"empty attribute", "local a <> = 1", "expected an attribute name"},
+		{"keyword attribute", "local a <nil> = 1", "expected an attribute name"},
+		{"number attribute", "local a <1> = 1", "expected an attribute name"},
+		{"unclosed", "local a <const = 1", "expected > to close"},
+		{"unclosed at end of chunk", "local a <const", "expected > to close"},
+		{"glued equals", "local a <const>= 1", "expected > to close"},
+		{"attribute runs into comma", "local a <const, b = 1, 2", "expected > to close"},
+		{"attribute on a global", "a <const> = 1", "expected"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			_, err := ParseString("attributes.lua", test.src)
+			if err == nil || !strings.Contains(err.Error(), test.want) {
+				t.Fatalf("ParseString(%q) error = %v, want substring %q", test.src, err, test.want)
+			}
+		})
+	}
+}
+
+func TestParseLocalAttributeErrorsCarrySourcePositions(t *testing.T) {
+	_, err := ParseString("attr.lua", "local ok <const> = 1\nlocal bad <close> = 2\n")
+	if err == nil {
+		t.Fatal("expected <close> to be rejected")
+	}
+	parseErr, ok := err.(*Error)
+	if !ok {
+		t.Fatalf("error = %T, want *Error", err)
+	}
+	if parseErr.Pos.Source != "attr.lua" || parseErr.Pos.Line != 2 {
+		t.Fatalf("position = %s, want attr.lua line 2", parseErr.Pos)
+	}
+	if parseErr.Token != "close" {
+		t.Fatalf("token = %q, want the offending attribute name", parseErr.Token)
+	}
+	if !strings.Contains(parseErr.Error(), "attr.lua:2:") {
+		t.Fatalf("message = %q, want a source-positioned prefix", parseErr.Error())
+	}
+}
+
+func TestLocalConstLeavesOtherDeclarationsUnchanged(t *testing.T) {
+	chunk, err := ParseString("const-mix.lua", `
+local limit <const> = 10
+local total = 0
+for i = 1, limit do total += i end
+items[k] += 1
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(chunk.Body) != 4 {
+		t.Fatalf("statements = %d, want 4", len(chunk.Body))
+	}
+	constant, ok := chunk.Body[0].(*LocalAssignStmt)
+	if !ok || len(constant.Const) != 1 || !constant.Const[0] {
+		t.Fatalf("first statement = %#v, want a const local", chunk.Body[0])
+	}
+	plain, ok := chunk.Body[1].(*LocalAssignStmt)
+	if !ok || plain.Const != nil {
+		t.Fatalf("second statement = %#v, want a plain local with nil Const", chunk.Body[1])
+	}
+	scope, ok := chunk.Body[3].(*DoStmt)
+	if !ok {
+		t.Fatalf("fourth statement = %T, want lowered compound assignment", chunk.Body[3])
+	}
+	for i, stmt := range scope.Body.Body {
+		local, ok := stmt.(*LocalAssignStmt)
+		if !ok {
+			continue
+		}
+		if !local.Synthetic || local.Const != nil {
+			t.Fatalf("lowered statement %d = %#v, want a synthetic local with nil Const", i, stmt)
+		}
+	}
+}
+
+func TestNamedSceneRequestParsesAsAnOrdinaryCall(t *testing.T) {
+	chunk, err := ParseString("scene.lua", `scene("World 1")`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	call := chunk.Body[0].(*CallStmt).Call
+	if len(call.Args) != 1 || call.Args[0].(*StringExpr).Value != "World 1" {
+		t.Fatalf("wrong scene argument: %#v", call.Args)
 	}
 }

@@ -54,10 +54,24 @@ func (c *Context) SaveSetV(index, value Value) Value {
 
 type saveRecord [saveRecordBytes]byte
 
-func saveReadRecord(slot int, record *saveRecord) {
+//go:inline
+func saveReadRecordLoop(slot int, record *saveRecord) {
 	for i := range record {
 		record[i] = hw.ReadSRAMByte(slot*saveRecordStride + i)
 	}
+}
+
+//go:inline
+func saveWriteBodyLoop(base int, record *saveRecord) bool {
+	for i := 1; i < len(record); i++ {
+		hw.WriteSRAMByte(base+i, record[i])
+	}
+	for i := 1; i < len(record); i++ {
+		if hw.ReadSRAMByte(base+i) != record[i] {
+			return false
+		}
+	}
+	return true
 }
 
 func saveWord(record *saveRecord, offset int) uint32 {
@@ -83,7 +97,8 @@ var saveCRCNibbles = [16]uint32{
 	0x9b64c2b0, 0x86d3d2d4, 0xa00ae278, 0xbdbdf21c,
 }
 
-func saveCRC(record *saveRecord) uint32 {
+//go:inline
+func saveCRCLoop(record *saveRecord) uint32 {
 	crc := ^uint32(0)
 	for i := 1; i < len(record); i++ {
 		if i >= 44 && i < 48 {
@@ -115,12 +130,19 @@ func saveBlank(record *saveRecord) bool {
 }
 
 func saveNewest(a, b *saveRecord) int {
-	av, bv := saveValid(a), saveValid(b)
-	if bv && (!av || int32(saveWord(b, 8)-saveWord(a, 8)) > 0) {
-		return 1
+	// Generation orders the candidates only. Validate the preferred copy
+	// first, falling back to the other on any failure. We can skip a full
+	// CRC of the older copy when the newer one passes.
+	first := 0
+	if int32(saveWord(b, 8)-saveWord(a, 8)) > 0 {
+		a, b = b, a
+		first = 1
 	}
-	if av {
-		return 0
+	if saveValid(a) {
+		return first
+	}
+	if saveValid(b) {
+		return 1 - first
 	}
 	return -1
 }
@@ -244,18 +266,19 @@ func (c *Context) SaveWriteSlot(key string, slot int) int {
 	if hw.ReadSRAMByte(base) != 0 {
 		return SaveIOError
 	}
-	for i := 1; i < len(record); i++ {
-		hw.WriteSRAMByte(base+i, record[i])
-	}
-	for i := 1; i < len(record); i++ {
-		if hw.ReadSRAMByte(base+i) != record[i] {
-			return SaveIOError
-		}
+	if !saveWriteBody(base, record) {
+		return SaveIOError
 	}
 	hw.WriteSRAMByte(base, saveCommit)
 	if hw.ReadSRAMByte(base) != saveCommit {
 		return SaveIOError
 	}
-	c.saveWait = 150
+	// Ordinary cartridges poll at 30 Hz; the explicit display-frame clock
+	// polls at 60 Hz. Preserve the five-second reminder under either clock.
+	rate := c.tickRate
+	if rate == 0 {
+		rate = 30
+	}
+	c.saveWait = uint16(5 * rate)
 	return SaveOK
 }

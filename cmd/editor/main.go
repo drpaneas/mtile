@@ -15,8 +15,14 @@ import (
 )
 
 func main() {
-	dir := flag.String("project", ".", "path to the native asset project directory")
+	dir := flag.String("project", ".", "path to the native asset project or scene group")
+	scene := flag.String("scene", "", "editable child scene when opening a scene group")
+	workspace := flag.String("workspace", "", "initial workspace: map or develop")
+	room := flag.Int("room", 0, "open Map Editor and zoom to this room ID")
 	flag.Parse()
+	if *room != 0 && *workspace != "" && *workspace != "map" {
+		log.Fatal("editor: -room requires the map workspace")
+	}
 
 	var starter desktopStarter
 	if len(os.Args) == 1 {
@@ -32,23 +38,41 @@ func main() {
 			*dir = starter.projectDir
 		}
 	}
-	g, err := newGame(*dir)
+	g, err := newGameAtScene(*dir, *scene)
 	if err != nil {
 		log.Fatalf("editor: %v", err)
+	}
+	if *workspace == "map" || *room != 0 {
+		// Initial navigation has no previous workspace to save.
+		g.mode = modeMap
+		g.prepareMapView()
+		if *room != 0 {
+			g.mapRooms = true
+			if !g.selectRoomID(*room, true, newMapLayout(screenWidth, screenHeight)) {
+				log.Fatalf("editor: room %d does not exist in the selected scene", *room)
+			}
+		}
+	}
+	if *workspace == "develop" {
+		g.setMode(modeCode)
 	}
 	if starter.projectDir != "" {
 		g.playDesktopStarter(starter)
 	}
 	ebiten.SetWindowSize(screenWidth, screenHeight)
 	ebiten.SetWindowSizeLimits(minimumScreenWidth, minimumScreenHeight, -1, -1)
-	ebiten.SetWindowTitle("mtile editor - " + filepath.Base(*dir))
+	window := &editorWindow{Game: g, project: filepath.Base(*dir)}
+	ebiten.SetWindowTitle(window.windowTitle())
 	ebiten.SetWindowResizingMode(ebiten.WindowResizingModeEnabled)
 	// The editor is mostly static. Keeping the offscreen buffer lets Draw
 	// return without touching it on idle ticks, which makes Ebitengine skip the
 	// Metal command buffer and swap entirely. Dynamic surfaces (transport,
 	// recording, MIDI and the emulator) still request every frame from Update.
 	ebiten.SetScreenClearedEveryFrame(false)
-	runErr := ebiten.RunGame(&editorWindow{Game: g})
+	runErr := ebiten.RunGame(window)
+	// Shut down the scene that is actually open: a scene switch replaces the
+	// window's Game, and the retired one has already been closed and saved.
+	g = window.Game
 	g.pcmDiscardBatch()
 	g.closePlayMode()
 	g.closeNativePerformance()

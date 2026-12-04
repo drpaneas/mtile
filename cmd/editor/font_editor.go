@@ -28,8 +28,10 @@ type fontEditorState struct {
 }
 
 type fontEditorLayout struct {
-	Pixel                                                                                                int
-	Panel, Close, Select, Preview, PreviewText, Name, Copy, Blank, Canvas, Glyphs, GlyphInput, Add, Save editor.Rect
+	Pixel                                          int
+	Panel, Close, Select, Name, Copy, Blank        editor.Rect
+	PreviewText, Narrower, Advance, Wider          editor.Rect
+	Preview, Canvas, Glyphs, GlyphInput, Add, Save editor.Rect
 }
 
 func newFontEditorLayout() fontEditorLayout {
@@ -44,7 +46,10 @@ func newFontEditorLayout() fontEditorLayout {
 	l.Name = editor.Rect{X: left + 278, Y: top, W: p.W - 526, H: 36}
 	l.Copy = editor.Rect{X: right - 196, Y: top, W: 92, H: 36}
 	l.Blank = editor.Rect{X: right - 96, Y: top, W: 96, H: 36}
-	l.PreviewText = editor.Rect{X: left, Y: top + 58, W: p.W - 48, H: 36}
+	l.PreviewText = editor.Rect{X: left, Y: top + 58, W: l.Copy.X - left - 12, H: 36}
+	l.Narrower = editor.Rect{X: l.Copy.X, Y: l.PreviewText.Y, W: 36, H: 36}
+	l.Advance = editor.Rect{X: l.Copy.X + 36, Y: l.PreviewText.Y, W: 124, H: 36}
+	l.Wider = editor.Rect{X: right - 36, Y: l.PreviewText.Y, W: 36, H: 36}
 	l.Preview = editor.Rect{X: left, Y: top + 106, W: p.W - 48, H: 84}
 	l.Pixel = min(28, max(16, (p.H-466)/10))
 	l.Canvas = editor.Rect{X: left, Y: top + 226, W: 6 * l.Pixel, H: 10 * l.Pixel}
@@ -55,7 +60,7 @@ func newFontEditorLayout() fontEditorLayout {
 	return l
 }
 func fontButtonRect() editor.Rect {
-	last := editorTabRect(modeCode)
+	last := editorTabRect(primaryEditorModes[len(primaryEditorModes)-1])
 	return editor.Rect{X: last.X + last.W + 12, Y: 5, W: 86, H: editorTabsHeight - 10}
 }
 func (g *Game) openFontEditor() {
@@ -82,10 +87,26 @@ func (g *Game) fontChanged() {
 	if !found {
 		g.fontEditor.selected = 'A'
 	}
-	g.fontEditor.message = "Font changed. SAVE writes the project; the next build uses this font."
+	g.fontEditor.message = "Choose SAVE PROJECT to use this font in the next build."
+	if g.model.IsSharedFont(g.model.ActiveFont().Name) {
+		g.fontEditor.message = "SAVE PROJECT updates this font for all scenes that share it."
+	}
 	g.undo.forcePush(g.snapshot())
 	g.requestRender()
 }
+
+func (g *Game) adjustFontAdvance(delta int) {
+	font, err := assetsync.CompileFont(g.model.ActiveFont())
+	if err == nil {
+		err = g.model.SetFontAdvance(font.CharAdvance() + delta)
+	}
+	if err != nil {
+		g.fontEditor.message = err.Error()
+		return
+	}
+	g.fontChanged()
+}
+
 func (g *Game) fontAction(action string) {
 	var err error
 	switch action {
@@ -113,7 +134,7 @@ func (g *Game) fontAction(action string) {
 		err = g.model.Save()
 		if err == nil {
 			g.queueProjectCheck()
-			g.fontEditor.message = "Saved. Only this selected font will be linked into the cartridge."
+			g.fontEditor.message = "Project saved. The next build will use this font."
 			return
 		}
 	}
@@ -231,6 +252,10 @@ func (g *Game) updateFontEditor() {
 			return
 		case rectContains(l.PreviewText, mx, my):
 			s.focus = 1
+		case rectContains(l.Narrower, mx, my):
+			g.adjustFontAdvance(-1)
+		case rectContains(l.Wider, mx, my):
+			g.adjustFontAdvance(1)
 		case rectContains(l.Name, mx, my):
 			s.focus = 2
 		case rectContains(l.GlyphInput, mx, my):
@@ -274,8 +299,6 @@ func (g *Game) updateFontEditor() {
 					}
 				}
 			}
-		} else if pressed {
-			s.message = "Spacing is locked: draw only inside the 6 x 10 bitmap."
 		}
 	}
 	if !down && s.stroke {
@@ -287,8 +310,9 @@ func (g *Game) updateFontEditor() {
 }
 func drawFontPixels(screen *ebiten.Image, font *rt.Font, text string, x, y, scale int, clr color.Color, maxWidth int) {
 	start := x
+	advance := font.CharAdvance() * scale
 	for _, cp := range text {
-		if cp == '\n' || x+6*scale > start+maxWidth {
+		if cp == '\n' || x > start && x+advance > start+maxWidth {
 			x = start
 			y += 10 * scale
 			if cp == '\n' {
@@ -303,7 +327,7 @@ func drawFontPixels(screen *ebiten.Image, font *rt.Font, text string, x, y, scal
 				}
 			}
 		}
-		x += 6 * scale
+		x += advance
 	}
 }
 func fontField(screen *ebiten.Image, r editor.Rect, value string, active bool) {
@@ -333,7 +357,11 @@ func (g *Game) drawFontEditor(screen *ebiten.Image) {
 	strokeRect(screen, p, colorBorder)
 	drawTextScale(screen, "CARTRIDGE FONT", p.X+24, p.Y+18, 2, colorText)
 	drawFontButton(screen, l.Close, "CLOSE", false, colorSprite)
-	drawSmallText(screen, "ROM font", l.Select.X, l.Select.Y-20, colorDim)
+	fontLabel := "ROM font"
+	if g.model.IsSharedFont(f.Name) {
+		fontLabel += " / shared across scenes"
+	}
+	drawSmallText(screen, fontLabel, l.Select.X, l.Select.Y-20, colorDim)
 	drawSmallText(screen, "New font name", l.Name.X, l.Name.Y-20, colorDim)
 	drawFontButton(screen, l.Select, strings.ToUpper(f.Name)+"  v", s.menu, colorSprite)
 	name := s.name
@@ -345,6 +373,20 @@ func (g *Game) drawFontEditor(screen *ebiten.Image) {
 	drawFontButton(screen, l.Blank, "BLANK", false, colorSprite)
 	drawSmallText(screen, "Preview text / first two lines", l.PreviewText.X, l.PreviewText.Y-20, colorDim)
 	fontField(screen, l.PreviewText, s.preview, s.focus == 1)
+	advance := font.CharAdvance()
+	readOnly := assetsync.IsBuiltinFont(f.Name)
+	drawSmallText(screen, "Character advance", l.Narrower.X, l.Narrower.Y-20, colorDim)
+	drawSmallTextCentered(screen, fmt.Sprintf("%d px", advance), l.Advance, colorText)
+	if readOnly || advance == 1 {
+		drawDisabledTactileButton(screen, l.Narrower, "-", false)
+	} else {
+		drawTactileButton(screen, l.Narrower, "-", false, colorSprite, false)
+	}
+	if readOnly || advance == rt.FontAdvanceMax {
+		drawDisabledTactileButton(screen, l.Wider, "+", false)
+	} else {
+		drawTactileButton(screen, l.Wider, "+", false, colorSprite, false)
+	}
 	fillRect(screen, l.Preview, colorBackground)
 	strokeRect(screen, l.Preview, colorBorder)
 	// Two rows at native 2x scale; clipping prevents long samples leaking into tools.
@@ -375,7 +417,7 @@ func (g *Game) drawFontEditor(screen *ebiten.Image) {
 		drawSmallText(screen, fmt.Sprintf("%d unsupported characters shown as ? / select another font or add glyphs", missing), l.Preview.X+12, l.Preview.Y+l.Preview.H-22, colorLCD)
 	}
 	glyphLabel := fmt.Sprintf("U+%04X  %c", s.selected, s.selected)
-	if assetsync.IsBuiltinFont(f.Name) {
+	if readOnly {
 		glyphLabel += " / read-only"
 	}
 	drawSmallText(screen, glyphLabel, l.Canvas.X, l.Canvas.Y-24, colorText)
@@ -423,8 +465,12 @@ func (g *Game) drawFontEditor(screen *ebiten.Image) {
 			}
 		}
 	}
-	drawSmallText(screen, "6 x 10 bitmap / 6 x 10 cell / 1-bit / 40 x 16 screen grid", p.X+24, p.Y+p.H-98, colorText)
-	drawSmallText(screen, fmt.Sprintf("%d glyphs / bitmap %d bytes / one font per ROM", len(f.Glyphs), len(f.Glyphs)*12), p.X+24, p.Y+p.H-76, colorDim)
+	metrics := fmt.Sprintf("6 x 10 bitmap / 1-bit / %d columns x 16 lines", 240/advance)
+	if advance < rt.FontBitmapWidth {
+		metrics += " / Wide glyphs can overlap"
+	}
+	drawSmallText(screen, metrics, p.X+24, p.Y+p.H-98, colorText)
+	drawSmallText(screen, fmt.Sprintf("%d glyphs / %d bitmap bytes", len(f.Glyphs), len(f.Glyphs)*12), p.X+24, p.Y+p.H-76, colorDim)
 	drawSmallText(screen, truncateUIText(s.message, p.W-206), p.X+24, p.Y+p.H-42, colorLCD)
 	drawFontButton(screen, l.Save, "SAVE PROJECT", false, colorSprite)
 	if s.menu {

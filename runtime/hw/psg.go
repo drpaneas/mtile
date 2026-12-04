@@ -309,6 +309,16 @@ func TriggerWaveRef(period uint16, config *WaveConfig) bool {
 	return true
 }
 
+// SetWaveLevel changes CH3 attenuation without resetting the oscillator or
+// rewriting wave RAM. The caller must have length control disabled.
+func SetWaveLevel(level WaveLevel) bool {
+	if level > Wave75 {
+		return false
+	}
+	SetReg16(SOUND3CNT_H, waveLevelBits(level))
+	return true
+}
+
 // SetWavePeriod performs a legato CH3 frequency update without retriggering.
 func SetWavePeriod(period uint16, useLength bool) bool {
 	if !validTonePeriod(period) {

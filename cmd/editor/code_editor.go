@@ -543,7 +543,7 @@ func (g *Game) saveCode() bool {
 	g.syncActiveCodeDocument()
 	document := g.codeDocuments[g.codePath]
 	if document == nil || !document.Editor.Dirty() {
-		g.statusMsg = filepath.Base(g.codePath) + " already saved"
+		g.statusMsg = g.codeDocumentLabel(g.codePath) + " already saved"
 		return true
 	}
 	if !g.saveCodeDocument(document) {
@@ -805,7 +805,7 @@ func (g *Game) drawCodeTabs(screen *ebiten.Image, layout codeLayout) {
 			fillRect(screen, hit.Rect, colorPanel)
 		}
 		drawLine(screen, hit.Rect.X+hit.Rect.W-1, hit.Rect.Y+4, hit.Rect.X+hit.Rect.W-1, hit.Rect.Y+hit.Rect.H-4, colorBorder)
-		name := filepath.Base(hit.Path)
+		name := g.codeDocumentLabel(hit.Path)
 		if document != nil && document.Editor.Dirty() {
 			name += "  *"
 		}
@@ -844,13 +844,12 @@ func (g *Game) drawCodeQuickOpen(screen *ebiten.Image, layout codeLayout) {
 	start := min(max(0, g.codeQuickIndex-visible+1), max(0, len(g.codeQuickMatches)-visible))
 	for row := 0; row < visible; row++ {
 		index := start + row
-		path := g.codeQuickMatches[index]
-		relative, _ := filepath.Rel(g.model.Dir, path)
+		relative := g.quickOpenLabel(g.codeQuickMatches[index])
 		y := box.Y + 66 + row*30
 		if index == g.codeQuickIndex {
 			fillRect(screen, editor.Rect{X: box.X + 8, Y: y - 5, W: box.W - 16, H: 27}, colorIndigo)
 		}
-		drawDevelopText(screen, filepath.ToSlash(relative), box.X+18, y, map[bool]color.Color{false: colorDim, true: colorText}[index == g.codeQuickIndex])
+		drawDevelopText(screen, relative, box.X+18, y, map[bool]color.Color{false: colorDim, true: colorText}[index == g.codeQuickIndex])
 	}
 	if len(g.codeQuickMatches) == 0 {
 		drawDevelopText(screen, "No matching Lua files", box.X+18, box.Y+72, colorDim)

@@ -121,6 +121,7 @@ func (g *Game) invalidateAnimationPreview() {
 	g.animation.cachedFrames = nil
 	g.animation.previews = nil
 	g.animation.thumbs = nil
+	g.mapPoseCache = nil
 	g.animation.pageFrames, g.animation.pageFramesValid = nil, false
 	g.animation.lastTick = time.Time{}
 	g.animation.pickerOpen = false

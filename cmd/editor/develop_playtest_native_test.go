@@ -25,7 +25,7 @@ func TestDevelopPlaytestNative(t *testing.T) {
 		g.code.Insert(text)
 	}
 	setSource(source)
-	var latest emulator.Frame
+	var latest previewFrame
 	drain := func() {
 		for {
 			select {
@@ -62,7 +62,7 @@ func TestDevelopPlaytestNative(t *testing.T) {
 		case <-time.After(90 * time.Second):
 			t.Fatal("preview build timed out")
 		}
-		latest = emulator.Frame{}
+		latest = previewFrame{}
 		g.developPanel = developPlaytest
 		wait("boot checkpoint and video", func() bool { return g.playtest.status.HasBoot && latest.Number >= 3 })
 	}

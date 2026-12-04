@@ -58,6 +58,8 @@ func (e Entry) Markdown() string {
 		renderer = "Available in Mode 0 and Mode 4; project-wide renderer checks still apply."
 	case transpiler.RendererMode0Conditional:
 		renderer = "Mode 0 conditional: exact call shapes and project assets must pass the compiler's compatibility checks. AUTO also requires a proven cost profile."
+	case transpiler.RendererMode0Only:
+		renderer = "Forced Mode 0 only. AUTO and Mode 4 reject this call."
 	case transpiler.RendererMode4Only:
 		renderer = "Mode 4 only. A reachable call prevents Mode 0 selection; AUTO falls back to Mode 4."
 	default:

@@ -67,6 +67,7 @@ func TestMode0TransparentSpriteZeroIsAnInactiveDynamicSlot(t *testing.T) {
 }
 
 func TestMode0DirtySheetUploadCountsBGAndOBJBytesSeparately(t *testing.T) {
+	requireMutableMode0Sheet(t)
 	requireMode0LayerCount(t, 1)
 	hw.ResetForTest()
 	c := newMode0TestContext(t, 16, 8, 1, 1, make([]byte, 16*8), []uint16{0}, make([]byte, 2))
@@ -81,6 +82,7 @@ func TestMode0DirtySheetUploadCountsBGAndOBJBytesSeparately(t *testing.T) {
 }
 
 func TestMode0VisibleSpriteZeroStillRendersAndTracksSset(t *testing.T) {
+	requireMutableMode0Sheet(t)
 	requireMode0LayerCount(t, 1)
 	hw.ResetForTest()
 	sheet := make([]byte, 16*8)

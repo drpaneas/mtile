@@ -87,7 +87,7 @@ func (p *Parser) take() Token {
 }
 
 func (p *Parser) match(text string) bool {
-	if p.peek(0).Text == text {
+	if t := p.peek(0); t.Kind != TokenString && t.Text == text {
 		p.take()
 		return true
 	}
@@ -197,26 +197,63 @@ func (p *Parser) parseStatement() ([]Stmt, error) {
 }
 
 func (p *Parser) parseLocalAssignment(pos Position) ([]Stmt, error) {
-	first, err := p.expectIdentifier()
-	if err != nil {
-		return nil, err
-	}
-	names := []string{first.Text}
-	for p.match(",") {
+	var names []string
+	var attributes []bool
+	for {
 		name, err := p.expectIdentifier()
 		if err != nil {
 			return nil, err
 		}
+		constant, err := p.parseLocalAttribute()
+		if err != nil {
+			return nil, err
+		}
 		names = append(names, name.Text)
+		if constant && attributes == nil {
+			attributes = make([]bool, len(names)-1)
+		}
+		if attributes != nil {
+			attributes = append(attributes, constant)
+		}
+		if !p.match(",") {
+			break
+		}
 	}
 	var values []Expr
 	if p.match("=") {
+		var err error
 		values, err = p.parseExpressionList()
 		if err != nil {
 			return nil, err
 		}
 	}
-	return []Stmt{&LocalAssignStmt{NodeBase: NodeBase{At: pos}, Names: names, Values: values}}, nil
+	return []Stmt{&LocalAssignStmt{NodeBase: NodeBase{At: pos}, Names: names, Const: attributes, Values: values}}, nil
+}
+
+func (p *Parser) parseLocalAttribute() (bool, error) {
+	if open := p.peek(0); open.Kind != TokenSymbol || open.Text != "<" {
+		return false, nil
+	}
+	p.take()
+	attribute := p.peek(0)
+	if attribute.Kind != TokenIdentifier {
+		return false, p.errorAt(attribute, "expected an attribute name after <")
+	}
+	p.take()
+	switch attribute.Text {
+	case "const":
+	case "close":
+		return false, p.errorAt(attribute, "<close> is unsupported in Mtile")
+	default:
+		return false, p.errorAt(attribute, "unknown local attribute <"+attribute.Text+">")
+	}
+	// `local x <const>= 1` lexes `>=` as one token, so it is rejected here
+	// exactly as reference Lua 5.4 rejects it; a space before `=` is required.
+	if close := p.peek(0); close.Kind != TokenSymbol || close.Text != ">" {
+		return false, p.errorAt(close, "expected > to close the <const> attribute")
+	}
+	p.take()
+	return true, nil
 }
 
 func (p *Parser) parseAssignmentOrCall() ([]Stmt, error) {
@@ -693,6 +730,10 @@ func (p *Parser) parseExpression(minPrecedence int) (Expr, error) {
 
 func (p *Parser) parseUnary() (Expr, error) {
 	token := p.peek(0)
+	// TokenString.Text is the decoded value, which may itself be an operator.
+	if token.Kind == TokenString {
+		return p.parsePostfix()
+	}
 	var op Operator
 	switch token.Text {
 	case "not":

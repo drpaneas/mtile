@@ -28,7 +28,7 @@ func validateMode0PsprCallWithEnv(
 	eval *mode0NumEval,
 	env mode0NumEnv,
 ) (ids []int, uniqueMax, partsMax int, err error) {
-	if name, _ := callKey(call); name == "anim" {
+	if name, _ := callKey(call); isAnimationBuiltin(name) {
 		return validateMode0AnimCall(call, opts)
 	}
 	if call == nil || len(call.Args) < 3 || len(call.Args) > 5 {
@@ -140,26 +140,26 @@ func mode0PsprWindowStart(ops []mode0DrawOp) int {
 }
 
 func mode0PsprTileLimit(chunk *luaparser.Chunk, ops []mode0DrawOp, opts Options) int {
+	limit := mode0TextBaseForOps(ops, opts)
 	if mode0ObjectPackingEligible(chunk, opts) {
-		return mode0PsprWindowTiles - mode0TextTileLimit - mode0PackedObjectTileCapacity
+		return min(limit, mode0PackedObjectSourceLimit)
 	}
-	for _, op := range ops {
-		if op.name == "print" {
-			if entries, ok := mode0PrintOAMEntries(op.call, op.printKind); ok && entries > 0 {
-				return runtimeapi.Mode0TextTileBase
-			}
-		}
-	}
-	return mode0PsprWindowTiles
+	return limit
 }
 
 func validateMode0PsprProof(chunk *luaparser.Chunk, ops []mode0DrawOp, opts Options, sprCalls, ssprCalls int) error {
-	if planMode0ResidentPoses(chunk, ops, opts) != nil {
+	resident := planMode0ResidentPoses(chunk, ops, opts)
+	// A 4bpp resident fallback may need packed text even without explicit
+	// pose variants. Scene banks only bind immutable 8bpp glyph atlases.
+	if opts.Mode0SceneBank && (mode0PackedText(ops, opts) || resident != nil && len(resident.textPalettes) > 0) {
+		return sceneTextPackingError(chunk, "This pose palette requires packed text surfaces")
+	}
+	if resident != nil {
 		return nil
 	}
 	sites := mode0PsprSitesFromOps(ops)
 	if len(opts.PoseVariantNames) > 0 && len(sites) > 0 {
-		return mode0CallError(sites[0].call, reasonMode0ResourceLimit, "Mode 0 color variants require a resident 4bpp pose bank: at most 15 visible colors per object, 15 compatible palette banks, no spr/sspr/print/pal/palt/sset, and sufficient OBJ VRAM")
+		return mode0CallError(sites[0].call, reasonMode0ResourceLimit, "Mode 0 color variants require a resident 4bpp pose bank: at most 15 visible colors per object, 15 compatible palette banks, no spr/sspr/pal/palt/sset; text must fit one 15-color palette bank, and sufficient OBJ VRAM")
 	}
 	if len(sites) == 0 {
 		return nil
@@ -208,12 +208,15 @@ func mode0PsprEmitPlan(ops []mode0DrawOp) map[*luaparser.CallExpr]mode0PsprAlloc
 func validateMode0PoseCommit(chunk *luaparser.Chunk, ops []mode0DrawOp, opts Options, layers, mutations int) error {
 	if planMode0ResidentPoses(chunk, ops, opts) != nil {
 		// All immutable pose pixels were uploaded before visible rendering.
-		// The ordinary map/OAM/audio proof still applies without pose DMA.
+		// Packed text still uploads its bounded staging surface each VBlank.
+		// Text is uploaded to an inactive double-buffered OBJ bank during
+		// PrepareRender. VBlank only switches OAM to that completed bank.
+
 		return nil
 	}
 	sites := mode0PsprSitesFromOps(ops)
 	if len(opts.PoseVariantNames) > 0 && len(sites) > 0 {
-		return mode0CallError(sites[0].call, reasonMode0ResourceLimit, "Mode 0 color variants require a resident 4bpp pose bank: at most 15 visible colors per object, 15 compatible palette banks, no spr/sspr/print/pal/palt/sset, and sufficient OBJ VRAM")
+		return mode0CallError(sites[0].call, reasonMode0ResourceLimit, "Mode 0 color variants require a resident 4bpp pose bank: at most 15 visible colors per object, 15 compatible palette banks, no spr/sspr/pal/palt/sset; text must fit one 15-color palette bank, and sufficient OBJ VRAM")
 	}
 	if len(sites) == 0 {
 		return nil

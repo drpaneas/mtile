@@ -78,7 +78,11 @@ func (g *Game) developCopyRect(layout developLayout) editor.Rect {
 func (g *Game) developTextView(layout developLayout) *developTextView {
 	v := &g.developText[g.developPanel]
 	body := developTextBody(layout, g.developPanel)
-	v.sync(strings.Join(g.developPanelLines(g.developPanel), "\n"), body.W/codeCharWidth)
+	if g.developPanel == developGenerated {
+		v.sync(g.developGeneratedSource(), body.W/codeCharWidth)
+	} else {
+		v.sync(strings.Join(g.developPanelLines(g.developPanel), "\n"), body.W/codeCharWidth)
+	}
 	visible := max(1, body.H/codeLineHeight)
 	g.developScroll[g.developPanel] = min(max(0, g.developScroll[g.developPanel]), max(0, len(v.rows)-visible))
 	return v
@@ -228,16 +232,21 @@ func (g *Game) drawDevelopPanelText(screen *ebiten.Image, layout developLayout) 
 		item := v.rows[start+row]
 		y := body.Y + row*codeLineHeight
 		clr := colorText
-		original := v.document.Line(item.line)
-		lower := strings.ToLower(original)
 		if g.developPanel == developLint && item.line < len(lintRows) {
 			clr = developLintColor(lintRows[item.line])
-		} else if strings.Contains(lower, "error") || strings.Contains(lower, "failed") {
-			clr = colorDanger
-		} else if strings.HasPrefix(original, "OK") || strings.Contains(lower, "completed successfully") {
-			clr = colorRun
-		} else if strings.HasPrefix(original, "[") {
-			clr = colorLCD
+		} else if g.developPanel != developGenerated {
+			original := v.document.Line(item.line)
+			lower := strings.ToLower(original)
+			switch {
+			case strings.Contains(lower, "error") || strings.Contains(lower, "failed"):
+				clr = colorDanger
+			case strings.HasPrefix(lower, "[transpile] shared bg off"), strings.HasPrefix(lower, "warning  shared bg"):
+				clr = colorHighlight
+			case strings.HasPrefix(original, "OK") || strings.Contains(lower, "completed successfully"):
+				clr = colorRun
+			case strings.HasPrefix(original, "["):
+				clr = colorLCD
+			}
 		}
 		if selected {
 			a, b := max(from, item.start), min(to, item.start+len([]rune(item.text)))

@@ -75,8 +75,11 @@ type RendererReport struct {
 	Mode0PoseResident bool
 	// Mode0PoseUnused means code generation emitted neither pose sites
 	// (including linked map tiles) nor a resident pose bank.
-	Mode0PoseUnused bool
-	Mode0Text       bool
+	Mode0PoseUnused     bool
+	Mode0Text           bool
+	Mode0ScanlineWindow bool
+	Mode0Darkness       bool
+	Mode0BGCopy         bool
 	// Mode0ObjectPacking enables the internal 16x16/32x32 OBJ cache. Packed
 	// shapes consume one OAM entry while retaining their true pixel-width cost
 	// in the scanline-cycle proof.
@@ -85,9 +88,10 @@ type RendererReport struct {
 	// allocation and conservative worst scanline proof for the linked renderer.
 	Mode0OAMEntries    int
 	Mode0OBJLineCycles int
-	// Mode0TextKeys is the interned (glyph,color) atlas uploaded into OBJ tiles
-	// 448-479. Build stamps authored sheet cells 480-511 from the same keys.
-	Mode0TextKeys []uint16
+	// Mode0TextKeys contains interned (codepoint,color) identities. Their atlas
+	// or packed surfaces grow downwards from OBJ tile 480; authored aliases
+	// remain at sheet cells 480-511.
+	Mode0TextKeys []uint32
 	// MapPlaneMask identifies authored (or runtime-mutable) logical planes
 	// that need map storage. MapDrawMask is the subset materialized by map()
 	// calls. Both preserve logical BG numbers while allowing dense allocation.
@@ -116,6 +120,13 @@ type RendererReport struct {
 	// StaticStrings is the exact number of entries initialized in Context's
 	// static string table and selects the smallest safe target capacity tier.
 	StaticStrings int
+	// SceneBank working capacities are reported only for independently emitted banks.
+	SceneSpriteCount, ScenePoseStageWords, SceneBGTileCount int
+	// SceneFlagsReadOnly is true only for a compiled scene with no flag writes.
+	SceneFlagsReadOnly bool
+	// SceneMapPooled reports that this bank emitted a shared-pool chunk index
+	// instead of a dense map array. The shell links the pool for those banks.
+	SceneMapPooled bool
 }
 
 const (
@@ -138,6 +149,7 @@ const (
 	reasonMode0ObjectBudget    = "M0_OBJ_BUDGET"
 	reasonMode0ResourceLimit   = "M0_RESOURCE_LIMIT"
 	reasonExplicitMapContract  = "MAP_EXPLICIT_CONTRACT"
+	reasonDisplayClockMode4    = "DISPLAY_CLOCK_MODE4"
 	reasonMode0TileLinks       = "M0_TILE_LINKS"
 	autoProfileTileV1          = "tile-v1"
 )
@@ -149,6 +161,20 @@ func SelectRenderer(chunk *luaparser.Chunk, opts Options) (RendererReport, error
 	report := RendererReport{Requested: opts.Renderer, Selected: RendererMode4}
 	if chunk == nil {
 		return report, errors.New("transpiler: nil chunk")
+	}
+	restoreConstants, err := lowerConstants(chunk, opts.Palette)
+	defer restoreConstants()
+	if err != nil {
+		return report, err
+	}
+	if err := validateSceneCalls(chunk, opts); err != nil {
+		return report, err
+	}
+	if opts.Mode0SceneBank && opts.Renderer != RendererMode0 {
+		return report, fmt.Errorf("transpiler: %s: [M0_SCENE_RENDERER] scene banks require forced Mode 0", chunk.Pos())
+	}
+	if opts.FrameClock != "" && opts.FrameClock != "game" && opts.FrameClock != "display" {
+		return report, fmt.Errorf("transpiler: %s: [FRAME_CLOCK] frameClock must be game or display, got %q", chunk.Pos(), opts.FrameClock)
 	}
 	warnings, restore, err := lowerPoseNames(chunk, opts)
 	defer restore()
@@ -162,6 +188,21 @@ func SelectRenderer(chunk *luaparser.Chunk, opts Options) (RendererReport, error
 	}
 	report.MapPlaneMask = plan.storageMask
 	report.MapDrawMask = plan.drawMask
+
+	windowCall := firstChunkBuiltin(chunk, "windowmask", "windowspan")
+	darknessCall := firstChunkBuiltin(chunk, "darkness")
+	// A clip uses the same staging and presentation path as a literal copy.
+	copyCall := firstChunkBuiltin(chunk, "bgcopy", "bganim")
+	if copyCall != nil && (opts.Renderer != RendererMode0 || opts.FrameClock != "display") {
+		key, _ := callKey(copyCall)
+		return report, mode0CallError(copyCall, "M0_"+strings.ToUpper(key)+"_RENDERER", key+"() requires forced Mode 0 and the display clock")
+	}
+	if windowCall != nil && opts.Renderer != RendererMode0 {
+		return report, mode0CallError(windowCall, "M0_WINDOW_RENDERER", "windowmask()/windowspan() require forced Mode 0")
+	}
+	if darknessCall != nil && opts.Renderer != RendererMode0 {
+		return report, mode0CallError(darknessCall, "M0_DARKNESS_RENDERER", "darkness() requires forced Mode 0")
+	}
 	switch opts.Renderer {
 	case RendererMode4:
 		report.Reason = reasonMode4Forced
@@ -183,7 +224,7 @@ func SelectRenderer(chunk *luaparser.Chunk, opts Options) (RendererReport, error
 		report.Reason = reasonAutoMode0Eligible
 		report.Mode0Layers = layers
 		report.Mode0Objects = objects
-		report.Mode0PoseStreaming = objects && (chunkCallsBuiltin(chunk, "pspr") || chunkCallsBuiltin(chunk, "anim"))
+		report.Mode0PoseStreaming = objects && (chunkCallsBuiltin(chunk, "pspr") || chunkCallsBuiltin(chunk, "anim") || chunkCallsBuiltin(chunk, "animframe"))
 		report.Mode0PoseResident = report.Mode0PoseStreaming && mode0ResidentPosesForChunk(chunk, opts) != nil
 		report.Mode0PoseStreaming = report.Mode0PoseStreaming && !report.Mode0PoseResident
 		report.Mode0Text = text
@@ -193,6 +234,9 @@ func SelectRenderer(chunk *luaparser.Chunk, opts Options) (RendererReport, error
 		report.Mode0OBJLineCycles = budget.MaxLineCycles
 		return report, nil
 	case RendererMode0:
+		report.Mode0ScanlineWindow = windowCall != nil
+		report.Mode0Darkness = darknessCall != nil
+		report.Mode0BGCopy = copyCall != nil
 		layers, objects, text, err := validateMode0Compatible(chunk, opts, plan)
 		if err != nil {
 			return report, err
@@ -201,7 +245,7 @@ func SelectRenderer(chunk *luaparser.Chunk, opts Options) (RendererReport, error
 		report.Reason = reasonMode0ForcedProven
 		report.Mode0Layers = layers
 		report.Mode0Objects = objects
-		report.Mode0PoseStreaming = objects && (chunkCallsBuiltin(chunk, "pspr") || chunkCallsBuiltin(chunk, "anim"))
+		report.Mode0PoseStreaming = objects && (chunkCallsBuiltin(chunk, "pspr") || chunkCallsBuiltin(chunk, "anim") || chunkCallsBuiltin(chunk, "animframe"))
 		report.Mode0PoseResident = report.Mode0PoseStreaming && mode0ResidentPosesForChunk(chunk, opts) != nil
 		report.Mode0PoseStreaming = report.Mode0PoseStreaming && !report.Mode0PoseResident
 		report.Mode0Text = text
@@ -219,10 +263,13 @@ const mode0PackedObjectSourceLimit = 416
 
 // mode0ObjectPackingEligible is deliberately an optimization proof, not a
 // renderer eligibility proof. Tiles 416..447 are a private 32-cell cache;
-// text keeps its 448..479 range. Mutable sheets retain the ordinary
+// expanded text disables this cache when its reservation overlaps. Mutable sheets retain the ordinary
 // metasprite path so sset never aliases this cache in a generated cart.
 func mode0ObjectPackingEligible(chunk *luaparser.Chunk, opts Options) bool {
 	if chunk == nil || chunkCallsBuiltin(chunk, "sset") {
+		return false
+	}
+	if mode0TextOverlapsPacking(chunk, opts) {
 		return false
 	}
 	cols, rows := opts.SheetW/8, opts.SheetH/8
@@ -593,6 +640,7 @@ func validateMode0Compatible(chunk *luaparser.Chunk, opts Options, plan mapContr
 	spriteIDs := newMode0SpriteIDAnalysis(chunk)
 	var firstErr error
 	var clsCalls, mapCalls, sprCalls, ssprCalls, printCalls, ssetCalls, psprCalls int
+	bgCopyTargets := make(map[int]struct{})
 	var visitStmt func(luaparser.Stmt)
 	visitStmt = func(stmt luaparser.Stmt) {
 		if firstErr != nil {
@@ -638,6 +686,22 @@ func validateMode0Compatible(chunk *luaparser.Chunk, opts Options, plan mapContr
 				return
 			}
 			switch name {
+			case "bgcopy":
+				firstErr = validateMode0BGCopyCall(call, cols*rows, bgCopyTargets)
+			case "bganim":
+				firstErr = validateMode0BGAnimCall(call, opts, cols*rows, bgCopyTargets)
+			case "darkness":
+				if len(call.Args) != 1 || plan.analysis != nil && plan.analysis.exprListWidth(call.Args) != 1 {
+					firstErr = mode0CallError(call, "M0_DARKNESS_ARGUMENTS", "expected darkness(level) with one explicit argument")
+				}
+			case "windowmask", "windowspan":
+				width := len(call.Args)
+				if plan.analysis != nil {
+					width = plan.analysis.exprListWidth(call.Args)
+				}
+				if width != len(call.Args) || name == "windowmask" && width != 0 && width != 2 || name == "windowspan" && width != 3 {
+					firstErr = mode0CallError(call, "M0_WINDOW_ARGUMENTS", "expected windowmask(), windowmask(inside,outside), or windowspan(y,left,right) with explicit arguments")
+				}
 			case "cls":
 				clsCalls++
 			case "map":
@@ -650,7 +714,7 @@ func validateMode0Compatible(chunk *luaparser.Chunk, opts Options, plan mapContr
 				printCalls++
 			case "sset":
 				ssetCalls++
-			case "pspr", "anim":
+			case "pspr", "anim", "animframe":
 				psprCalls++
 			case "clip":
 				firstErr = validateMode0ClipCall(call)
@@ -663,7 +727,7 @@ func validateMode0Compatible(chunk *luaparser.Chunk, opts Options, plan mapContr
 			case RendererMode4Only:
 				firstErr = mode0CallError(call, reasonMode0Mode4Builtin, name+"() requires the Mode 4 framebuffer")
 			case RendererMode0Conditional:
-				if name != "pvariant" && name != "cls" && name != "map" && name != "mset" && name != "spr" && name != "sspr" && name != "pspr" && name != "anim" && name != "print" && name != "clip" && name != "pal" && name != "palt" {
+				if name != "pvariant" && name != "cls" && name != "map" && name != "mset" && name != "spr" && name != "sspr" && name != "pspr" && name != "anim" && name != "animframe" && name != "print" && name != "clip" && name != "pal" && name != "palt" {
 					firstErr = mode0CallError(call, reasonMode0UnsupportedCall, name+"() is not in the Mode 0 tile-v1 proof")
 				}
 			}
@@ -676,7 +740,29 @@ func validateMode0Compatible(chunk *luaparser.Chunk, opts Options, plan mapContr
 		return 0, false, false, firstErr
 	}
 	callGraph := newMode0CallGraph(chunk)
+	for _, stmt := range chunk.Body {
+		if _, declaration := stmt.(*luaparser.FunctionDeclStmt); declaration {
+			continue
+		}
+		for _, builtin := range []string{"windowmask", "windowspan"} {
+			if call := callGraph.firstBuiltinFromStmt(stmt, builtin); call != nil {
+				return 0, false, false, mode0CallError(call, "M0_WINDOW_DRAW", "windowmask()/windowspan() belong to _draw")
+			}
+		}
+		if call := callGraph.firstBuiltinFromStmt(stmt, "bgcopy"); call != nil {
+			return 0, false, false, mode0CallError(call, "M0_BGCOPY_DRAW", "bgcopy() belongs to _draw")
+		}
+		if call := callGraph.firstBuiltinFromStmt(stmt, "bganim"); call != nil {
+			return 0, false, false, mode0CallError(call, "M0_BGANIM_DRAW", "bganim() belongs to _draw")
+		}
+		if call := callGraph.firstBuiltinFromStmt(stmt, "darkness"); call != nil {
+			return 0, false, false, mode0CallError(call, "M0_DARKNESS_DRAW", "darkness() belongs to _draw")
+		}
+	}
 	mode0Layers := mapMaskCount(plan.drawMask)
+	if len(bgCopyTargets) != 0 && (mode0Layers == 0 || ssetCalls != 0) {
+		return 0, false, false, mode0CallError(firstChunkBuiltin(chunk, "bgcopy", "bganim"), "M0_BGCOPY_SHEET", "bgcopy() requires a mapped background and an immutable sheet")
+	}
 	// Four dirty BG maps already consume a substantial part of VBlank. Native
 	// dense-audio captures exceed the complete window when per-frame sheet or
 	// palette work is added. Waiting longer cannot make that commit atomic.
@@ -707,10 +793,24 @@ func validateMode0Compatible(chunk *luaparser.Chunk, opts Options, plan mapContr
 	if draw == nil || clsCalls != 1 || mapCalls > 4 {
 		return 0, false, false, fmt.Errorf("transpiler: [%s] Mode 0 requires one direct cls() and at most four direct map() calls in _draw", reasonMode0DrawShape)
 	}
-	if hidden := callGraph.firstBuiltinFromFunction("_init", "spr", "sspr", "pspr", "anim", "print", "cls", "map"); hidden != nil {
+	for _, fn := range []string{"_init", "_update"} {
+		if hidden := callGraph.firstBuiltinFromFunction(fn, "windowmask", "windowspan"); hidden != nil {
+			return 0, false, false, mode0CallError(hidden, "M0_WINDOW_DRAW", "windowmask()/windowspan() belong to _draw")
+		}
+		if hidden := callGraph.firstBuiltinFromFunction(fn, "bgcopy"); hidden != nil {
+			return 0, false, false, mode0CallError(hidden, "M0_BGCOPY_DRAW", "bgcopy() belongs to _draw")
+		}
+		if hidden := callGraph.firstBuiltinFromFunction(fn, "bganim"); hidden != nil {
+			return 0, false, false, mode0CallError(hidden, "M0_BGANIM_DRAW", "bganim() belongs to _draw")
+		}
+		if hidden := callGraph.firstBuiltinFromFunction(fn, "darkness"); hidden != nil {
+			return 0, false, false, mode0CallError(hidden, "M0_DARKNESS_DRAW", "darkness() belongs to _draw")
+		}
+	}
+	if hidden := callGraph.firstBuiltinFromFunction("_init", "spr", "sspr", "pspr", "anim", "animframe", "print", "cls", "map"); hidden != nil {
 		return 0, false, false, mode0CallError(hidden, reasonMode0DrawShape, "Mode 0 cls()/map()/spr()/sspr()/pspr()/print() belong to _draw")
 	}
-	if hidden := callGraph.firstBuiltinFromFunction("_update", "spr", "sspr", "pspr", "anim", "print", "cls", "map"); hidden != nil {
+	if hidden := callGraph.firstBuiltinFromFunction("_update", "spr", "sspr", "pspr", "anim", "animframe", "print", "cls", "map"); hidden != nil {
 		return 0, false, false, mode0CallError(hidden, reasonMode0DrawShape, "Mode 0 cls()/map()/spr()/sspr()/pspr()/print() belong to _draw")
 	}
 
@@ -785,6 +885,10 @@ func validateMode0Compatible(chunk *luaparser.Chunk, opts Options, plan mapContr
 			if firstPrintIndex < 0 {
 				firstPrintIndex = opIndex
 			}
+			if opts.Mode0SceneBank && mode0Layers > 0 && materializedMaps == 0 {
+				return 0, false, false, mode0CallError(op.call, reasonMode0TextShape,
+					"Mode 0 scene text requires at least one materialized map before print()")
+			}
 			objects, err := validateMode0PrintCall(op.call, op.printKind)
 			if err != nil {
 				return 0, false, false, err
@@ -817,9 +921,10 @@ func validateMode0Compatible(chunk *luaparser.Chunk, opts Options, plan mapContr
 	if firstPrintIndex >= 0 && firstPrintIndex < clsIndex {
 		return 0, false, false, fmt.Errorf("transpiler: %s: [%s] Mode 0 spr()/print() calls must follow cls()", draw.Pos(), reasonMode0SpriteShape)
 	}
-	if firstPrintIndex >= 0 && lastMapIndex >= 0 && firstPrintIndex < lastMapIndex {
+	if !opts.Mode0SceneBank && firstPrintIndex >= 0 && lastMapIndex >= 0 && firstPrintIndex < lastMapIndex {
 		return 0, false, false, fmt.Errorf("transpiler: %s: [%s] Mode 0 print() calls must follow cls() and every map() call", draw.Pos(), reasonMode0TextShape)
 	}
+	opts = mode0TextOptions(chunk, ops, opts)
 	if err := validateMode0PsprProof(chunk, ops, opts, sprCalls, ssprCalls); err != nil {
 		return 0, false, false, err
 	}
@@ -830,21 +935,26 @@ func validateMode0Compatible(chunk *luaparser.Chunk, opts Options, plan mapContr
 		return 0, false, false, err
 	}
 	budget := mode0ObjectBudgetFromOps(chunk, draw, ops, unbounded, opts)
-	if budget.TextTiles > mode0TextTileLimit {
-		return 0, false, false, fmt.Errorf("transpiler: %s: [%s] Mode 0 text needs %d physical tiles; the reserved capacity is %d (up to 32 compact or 16 tall glyph/color pairs)", draw.Pos(), reasonMode0ObjectBudget, budget.TextTiles, mode0TextTileLimit)
+	textBase := mode0TextBaseForOps(ops, opts)
+	if textBase < 0 {
+		return 0, false, false, fmt.Errorf("transpiler: %s: [%s] Mode 0 text exceeds the %d shared OBJ tiles", draw.Pos(), reasonMode0ObjectBudget, runtimeapi.Mode0ObjectTileLimit)
+	}
+	if opts.Mode0SceneBank && budget.TextEntries > mode0OAMEntryLimit {
+		return 0, false, false, sceneTextPackingError(chunk, fmt.Sprintf("Text requires %d OAM entries per frame, exceeding the %d available", budget.TextEntries, mode0OAMEntryLimit))
 	}
 	if budget.OAMEntries > mode0OAMEntryLimit {
-		return 0, false, false, fmt.Errorf("transpiler: %s: [%s] Mode 0 draw needs %d OAM entries after packing; the game limit is %d (one OAM entry is reserved for the system pause overlay)", draw.Pos(), reasonMode0ObjectBudget, budget.OAMEntries, mode0OAMEntryLimit)
+		return 0, false, false, fmt.Errorf("transpiler: %s: [%s] Mode 0 draw needs %d OAM entries after packing (%d text); the game limit is %d (one OAM entry is reserved for the system pause overlay)", draw.Pos(), reasonMode0ObjectBudget, budget.OAMEntries, budget.TextEntries, mode0OAMEntryLimit)
 	}
 	if budget.MaxLineCycles > mode0OBJLineCycleLimit {
 		return 0, false, false, fmt.Errorf("transpiler: %s: [%s] Mode 0 worst OBJ scanline needs %d rendering cycles; the game limit is %d after reserving 64 cycles for the system pause overlay, with H-Blank Interval Free disabled", draw.Pos(), reasonMode0ObjectBudget, budget.MaxLineCycles, mode0OBJLineCycleLimit)
 	}
-	if textEntryCount != 0 && maxSpriteID >= runtimeapi.Mode0TextTileBase {
+	if textEntryCount != 0 && maxSpriteID >= textBase {
 		return 0, false, false, fmt.Errorf("transpiler: %s: [%s] Mode 0 text reserves OBJ tiles %d-%d; spr() source IDs must stay below %d",
-			draw.Pos(), reasonMode0ResourceLimit, runtimeapi.Mode0TextTileBase, runtimeapi.Mode0TextTileBase+runtimeapi.Mode0TextTileCount-1, runtimeapi.Mode0TextTileBase)
+			draw.Pos(), reasonMode0ResourceLimit, textBase, runtimeapi.Mode0ObjectTileLimit-1, textBase)
 	}
 	tileLimit := (30 - 2*(mode0Layers-1)) * 32
-	if cols*rows > tileLimit {
+	canPackBG := opts.Mode0SceneBank && sprCalls == 0 && ssprCalls == 0 && ssetCalls == 0 && len(opts.TileLinks) == 0
+	if cols*rows > tileLimit && (!canPackBG || packMode0Background(opts.Sheet, cols, rows, tileLimit, bgCopyTargets) == nil) {
 		return 0, false, false, fmt.Errorf("transpiler: [%s] %d Mode 0 map layers leave %d sprite tiles, but the sheet declares %d",
 			reasonMode0ResourceLimit, mode0Layers, tileLimit, cols*rows)
 	}
@@ -1158,7 +1268,7 @@ func validateMode0PrintCall(call *luaparser.CallExpr, kind mode0PrintTextKind) (
 		return 0, mode0CallError(call, reasonMode0TextShape, "Mode 0 print() requires explicit text, x, y, and color arguments")
 	}
 	if kind == mode0PrintTextInvalid {
-		return 0, mode0CallError(call, reasonMode0TextShape, "Mode 0 print() text must be a static printable-ASCII string or a proven decimal number; concat, tostr, chr, sub, and control codes are not eligible")
+		return 0, mode0CallError(call, reasonMode0TextShape, "Mode 0 print() requires bounded printable text: literals, proven decimal numbers, tostr(number), or concatenations of those; unbounded strings and control codes are not eligible")
 	}
 	color, literal := staticNumberLiteral(call.Args[3])
 	if !literal || color != math.Trunc(color) || color < 0 || color > 255 {
@@ -1166,7 +1276,7 @@ func validateMode0PrintCall(call *luaparser.CallExpr, kind mode0PrintTextKind) (
 	}
 	entries, ok := mode0PrintOAMEntries(call, kind)
 	if !ok {
-		return 0, mode0CallError(call, reasonMode0TextShape, "Mode 0 print() text must be a static printable-ASCII string or a proven decimal number; concat, tostr, chr, sub, and control codes are not eligible")
+		return 0, mode0CallError(call, reasonMode0TextShape, "Mode 0 print() requires bounded printable text: literals, proven decimal numbers, tostr(number), or concatenations of those; unbounded strings and control codes are not eligible")
 	}
 	if entries != 0 && color == 0 {
 		return 0, mode0CallError(call, reasonMode0TextShape, "Mode 0 non-empty print() color must be an integer literal from 1 to 255 because OBJ palette index 0 is transparent")

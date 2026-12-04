@@ -55,6 +55,27 @@ func initNativeTestController(t *testing.T) *Controller {
 	return &controller
 }
 
+func TestSystemPauseHoldsNativeSongAndPendingCommands(t *testing.T) {
+	c := initNativeTestController(t)
+	c.PlaySong(40)
+	c.Service()
+	c.Service()
+	c.PlaySFX(22, 110)
+	before := *c
+	SetSystemPaused(true, nil, nil)
+	for i := 0; i < 512; i++ {
+		c.Service()
+	}
+	if !reflect.DeepEqual(*c, before) || hw.GetReg16(hw.SOUNDCNT_L)&0xff00 != 0 {
+		t.Fatal("system pause advanced a voice, processed a queued command or left a PSG route audible")
+	}
+	SetSystemPaused(false, nil, nil)
+	c.Service()
+	if c.songID != 40 || c.commandLen != 0 || c.absoluteTick <= before.absoluteTick || hw.GetReg16(hw.SOUNDCNT_L)&0xff00 == 0 {
+		t.Fatal("native playback did not resume at the pending tick")
+	}
+}
+
 func TestNativeControllerReinitClearsPlaybackAndQueuedCommands(t *testing.T) {
 	c := initNativeTestController(t)
 	c.PlaySong(40)
@@ -272,6 +293,99 @@ func TestNativeLegatoCrossesPartBoundaryWithoutStopOrRetrigger(t *testing.T) {
 	}
 	if stats.EventsApplied != 2 {
 		t.Fatalf("legato boundary inserted a stop/retrigger: events=%d, want 2", stats.EventsApplied)
+	}
+}
+
+func TestNativeClipAndPartLookupChecksIDBeforeUsingPosition(t *testing.T) {
+	clips := []Clip{{ID: 2}, {ID: 1}, {ID: 255}}
+	parts := []Part{{ID: 2}, {ID: 1}, {ID: 255}}
+	for id, want := range map[uint8]int16{0: -1, 1: 1, 2: 0, 3: -1, 255: 2} {
+		clip, i := findClipIn(clips, id)
+		if i != want || i < 0 && clip != nil || i >= 0 && clip != &clips[i] {
+			t.Fatalf("clip %d returned %v at index %d, want %d", id, clip, i, want)
+		}
+		if i := findPartIndex(parts, id); i != want {
+			t.Fatalf("part %d returned index %d, want %d", id, i, want)
+		}
+	}
+}
+
+func TestNativeWaveLevelLegatoPreservesPhaseUntilRelease(t *testing.T) {
+	hw.ResetForTest()
+	library := nativeTestLibrary()
+	library.Sounds[2].Wave.Wave.Length = 64
+	softer := library.Sounds[2]
+	softer.ID, softer.Wave.Level = 82, hw.Wave75
+	library.Sounds = append(library.Sounds, softer)
+	library.Clips = append(library.Clips, Clip{ID: 82, Kind: SoundCH3, LengthTicks: 4, NoteEvents: []NoteEvent{
+		{Tick: 0, DurationTicks: 1, Note: 24, SoundID: 12},
+		{Tick: 1, DurationTicks: 2, Note: 24, SoundID: 82, Legato: true},
+	}})
+	library.Parts[0].PSGClips = [4]int16{-1, -1, 82, -1}
+	var c Controller
+	if !c.Init(ProfilePSG) || !c.Bind(library) || !c.PlaySong(40) {
+		t.Fatal("wave fixture setup failed")
+	}
+	c.Service()
+	if hw.GetReg16(hw.SOUND3CNT_X)&0x8000 == 0 {
+		t.Fatal("first note did not trigger")
+	}
+	// The host register shadow retains the trigger bit. Clear it to detect
+	// a second trigger, and mark wave RAM to detect a redundant upload.
+	period := hw.GetReg16(hw.SOUND3CNT_X) & 0x7ff
+	hw.SetReg16(hw.SOUND3CNT_X, period)
+	hw.SetReg16(hw.WAVE_RAM0, 0xfeed)
+	c.advanceTick()
+	if hw.GetReg16(hw.SOUND3CNT_H) != 0x8000 || hw.GetReg16(hw.SOUND3CNT_X) != period ||
+		hw.GetReg16(hw.WAVE_RAM0) != 0xfeed || !c.channels[2].Active || c.channels[2].SoundID != 82 {
+		t.Fatal("wave attenuation did not preserve phase and RAM")
+	}
+	c.advanceTick()
+	if !c.channels[2].Active {
+		t.Fatal("tie lost its duration")
+	}
+	c.advanceTick()
+	if c.channels[2].Active {
+		t.Fatal("tie did not release")
+	}
+}
+
+func TestNativeWaveLevelTieRequiresCompatibleEvents(t *testing.T) {
+	for _, reason := range []string{"attack", "pitch", "owner", "samples", "bank", "route", "length", "macro", "same level"} {
+		t.Run(reason, func(t *testing.T) {
+			hw.ResetForTest()
+			library := nativeTestLibrary()
+			next := library.Sounds[2]
+			next.ID, next.Wave.Level = 82, hw.Wave50
+			note, owner := uint8(57), OwnerSong
+			switch reason {
+			case "pitch":
+				note++
+			case "owner":
+				owner = OwnerSFX
+			case "samples":
+				next.Wave.Wave.Samples[31] ^= 1
+			case "bank":
+				next.Wave.StartBank = 1
+			case "route":
+				next.Wave.Route = hw.SoundRouteLeft
+			case "length":
+				next.Wave.UseLength = true
+			case "macro":
+				next.Macro.Steps = []SoundMacroStep{{}}
+			case "same level":
+				next.Wave.Level = hw.Wave100
+			}
+			library.Sounds = append(library.Sounds, next)
+			var c Controller
+			if !c.Init(ProfilePSG) || !c.Bind(library) || !c.playNote(3, 57, 12, 1, OwnerSong, 0, false) {
+				t.Fatal("wave fixture setup failed")
+			}
+			hw.SetReg16(hw.SOUND3CNT_X, 0)
+			if !c.playNote(3, note, 82, 1, owner, 0, reason != "attack") || hw.GetReg16(hw.SOUND3CNT_X)&0x8000 == 0 {
+				t.Fatal("incompatible event did not retrigger")
+			}
+		})
 	}
 }
 

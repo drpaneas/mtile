@@ -37,6 +37,15 @@ type SourceAnalysis struct {
 // persistent globals. Overlay keys are project-relative Lua paths whose text
 // replaces the on-disk contents, allowing the editor to include dirty tabs.
 func AnalyzeProjectSources(projectDir string, overlay map[string]string) (SourceAnalysis, error) {
+	return analyzeProjectSources(projectDir, overlay, false)
+}
+
+// AnalyzeProjectSources reports the edited child's source and scene-bank budget.
+func (scene *SceneEditorProject) AnalyzeProjectSources(overlay map[string]string) (SourceAnalysis, error) {
+	return analyzeProjectSources(scene.ProjectDir, overlay, true)
+}
+
+func analyzeProjectSources(projectDir string, overlay map[string]string, sceneBank bool) (SourceAnalysis, error) {
 	projectDir, err := filepath.Abs(projectDir)
 	if err != nil {
 		return SourceAnalysis{}, fmt.Errorf("resolve project directory: %w", err)
@@ -49,11 +58,11 @@ func AnalyzeProjectSources(projectDir string, overlay map[string]string) (Source
 	if entry == "" {
 		entry = GameFileName
 	}
-	bundle, err := sourcebundle.ResolveWithOverlay(projectDir, entry, overlay)
+	bundle, err := ResolveProjectSources(projectDir, entry, overlay)
 	if err != nil {
 		return SourceAnalysis{}, fmt.Errorf("resolve Lua sources: %w", err)
 	}
-	analysis, err := analyzeResolvedSources(bundle)
+	analysis, err := analyzeResolvedSourcesWithBank(bundle, sceneBank)
 	if err != nil {
 		return analysis, fmt.Errorf("transpile %s: %w", bundle.Entry, bundle.RemapError(err))
 	}
@@ -61,7 +70,15 @@ func AnalyzeProjectSources(projectDir string, overlay map[string]string) (Source
 }
 
 func analyzeResolvedSources(bundle sourcebundle.Bundle) (SourceAnalysis, error) {
-	report, err := transpiler.AnalyzeGlobals(bundle.Entry, bundle.Source)
+	return analyzeResolvedSourcesWithBank(bundle, false)
+}
+
+func analyzeResolvedSourcesWithBank(bundle sourcebundle.Bundle, sceneBank bool) (SourceAnalysis, error) {
+	analyze := transpiler.AnalyzeGlobals
+	if sceneBank {
+		analyze = transpiler.AnalyzeSceneGlobals
+	}
+	report, err := analyze(bundle.Entry, bundle.Source)
 	analysis := SourceAnalysis{
 		Entry:       bundle.Entry,
 		SourceFiles: append([]string(nil), bundle.Files...),

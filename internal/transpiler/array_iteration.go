@@ -112,10 +112,11 @@ func builtinKeepsArrayLengths(name string) bool {
 	case "flr", "ceil", "abs", "sgn", "min", "max", "mid", "sin", "cos", "atan2", "sqrt", "rnd", "srand",
 		"band", "bor", "bxor", "bnot", "shl", "shr", "lshr", "rotl", "rotr",
 		"btn", "btnp", "t", "time", "stat", "tonum", "ord", "printh", "sub", "tostr", "chr",
-		"sfx", "music", "sample", "gba_note", "gba_stop", "count", "all", "pairs",
+		"sfx", "music", "sample", "pcm_music", "gba_note", "gba_stop", "count", "all", "pairs",
+		"score_prepare", "score_start", "score_pause", "score_stop", "score_fade", "score_effect",
 		"sget", "sset", "fget", "fset", "mget", "mset",
-		"cls", "pset", "pget", "line", "rect", "rectfill", "circ", "circfill", "spr", "sspr", "pspr", "anim", "map", "print",
-		"camera", "clip", "pal", "palt", "color", "cursor":
+		"cls", "pset", "pget", "line", "rect", "rectfill", "circ", "circfill", "spr", "sspr", "pspr", "anim", "animframe", "map", "print",
+		"camera", "clip", "pal", "palt", "color", "cursor", "windowmask", "windowspan", "darkness", "bgcopy", "bganim":
 		return true
 	}
 	return false

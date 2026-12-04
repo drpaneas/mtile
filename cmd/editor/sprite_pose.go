@@ -152,6 +152,7 @@ func (g *Game) focusPoseOnSheet(id int) {
 	g.currentSprite = row*g.spriteCols() + col
 	g.gridCols = max(gridCellsMin, width)
 	g.gridRows = max(gridCellsMin, height)
+	g.revealSheetSelection()
 	g.clampSpriteCanvasPan()
 }
 

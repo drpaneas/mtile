@@ -4,6 +4,7 @@ package main
 
 import (
 	"image"
+	"image/color"
 	"image/png"
 	"os"
 	"path/filepath"
@@ -13,6 +14,40 @@ import (
 	"github.com/drpaneas/mtile/internal/assetsync"
 	"github.com/hajimehoshi/ebiten/v2"
 )
+
+// Check the actual picker pixels, including the HiDPI framebuffer clip.
+func TestStandardPickerDrawsSquarePixels(t *testing.T) {
+	preserveDisplayState(t)
+	g := newTestGame(t, 40, 240, 1, 1)
+	t.Cleanup(g.closeNativePerformance)
+	g.Layout(minimumScreenWidth, minimumScreenHeight)
+	if err := g.model.SetSpritePixel(1, 3, 2, 1); err != nil {
+		t.Fatal(err)
+	}
+	g.refreshPreview()
+	canvas := g.sheetGridCanvas()
+	ink := color.RGBAModel.Convert(g.swatch(1)).(color.RGBA)
+	for _, scale := range []int{1, 2} {
+		var frame *image.RGBA
+		onRenderBenchmarkFrame(func() {
+			editorDrawScale = float64(scale)
+			target := ebiten.NewImage(minimumScreenWidth*scale, minimumScreenHeight*scale)
+			defer target.Deallocate()
+			g.drawSpritesheetPanel(target)
+			frame = image.NewRGBA(target.Bounds())
+			target.ReadPixels(frame.Pix)
+		})
+		left, top := (canvas.X+32+3*4)*scale, (canvas.Y+2*4)*scale
+		square := image.Rect(left, top, left+4*scale, top+4*scale)
+		for y := square.Min.Y - 1; y <= square.Max.Y; y++ {
+			for x := square.Min.X - 1; x <= square.Max.X; x++ {
+				if (frame.RGBAAt(x, y) == ink) != image.Pt(x, y).In(square) {
+					t.Fatalf("density %d: pixel (%d,%d) does not match square %v", scale, x, y, square)
+				}
+			}
+		}
+	}
+}
 
 // Capture real artwork using a disposable copy. The author's current Nerdo
 // sheet is never saved, resized, or rewritten by this diagnostic.
@@ -41,6 +76,7 @@ func TestObjectPagesLiveRender(t *testing.T) {
 			g.preferences = defaultEditorPreferences()
 			g.applyPreferences()
 			g.Layout(size.width, size.height)
+			g.setSheetFitAll(true)
 			if err := g.setObjEditing(true); err != nil {
 				t.Fatal(err)
 			}

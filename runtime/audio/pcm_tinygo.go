@@ -46,6 +46,14 @@ func (p *PCMController) samplePCM(id, volume, priority int) {
 	interrupt.Restore(state)
 }
 
+func (p *PCMController) pauseMusicPCM(paused bool) {
+	if paused {
+		maxmodPause()
+	} else {
+		maxmodResume()
+	}
+}
+
 //go:section .iwram
 func pcmVBlank() { maxmodVBlank() }
 
@@ -70,6 +78,12 @@ func maxmodMusic(id, loop int)
 
 //export mtile_mm_sample
 func maxmodSample(id, volume, priority int)
+
+//export mmPause
+func maxmodPause()
+
+//export mmResume
+func maxmodResume()
 
 //export mmVBlank
 func maxmodVBlank()

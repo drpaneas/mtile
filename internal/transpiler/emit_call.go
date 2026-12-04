@@ -3,6 +3,7 @@ package transpiler
 import (
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/drpaneas/mtile/internal/luaparser"
@@ -41,13 +42,13 @@ func (g *generator) emitCall(call *luaparser.CallExpr, value bool) string {
 		if at := g.knownAppendPositions[call]; at != "" {
 			return g.emitKnownTableAppend(call, at)
 		}
-		if name == "anim" {
+		if isAnimationBuiltin(name) {
 			if err := validateAnimationCall(call, g.opts); err != nil {
 				g.setErr(err)
 				return "rt.NilVal()"
 			}
 		}
-		if (name == "pspr" || name == "anim") && g.opts.Renderer == RendererMode0 {
+		if (name == "pspr" || isAnimationBuiltin(name)) && g.opts.Renderer == RendererMode0 {
 			return g.emitMode0Pspr(call, value)
 		}
 		if name == "map" && g.opts.Renderer == RendererMode0 && len(g.opts.TileLinks) != 0 {
@@ -92,9 +93,9 @@ func (g *generator) emitCall(call *luaparser.CallExpr, value bool) string {
 
 func (g *generator) emitMode0Pspr(call *luaparser.CallExpr, value bool) string {
 	width, method, clipID := 5, "PSpr", ""
-	if name, _ := callKey(call); name == "anim" {
+	if name, _ := callKey(call); isAnimationBuiltin(name) {
 		width = 6
-		method, clipID = g.animationMethod(call.Args)
+		method, clipID = g.animationMethod(name, call.Args)
 	}
 	sequenced := call.Args
 	if clipID != "" {
@@ -166,14 +167,27 @@ func (g *generator) emitBuiltin(name string, argExprs []luaparser.Expr, value bo
 		}
 	}
 	sequencedExprs := argExprs
+	if name == "scene" {
+		sequencedExprs = nil // The literal was resolved during renderer selection.
+	}
 	if name == "pvariant" && len(argExprs) == 1 {
 		if _, literal := unparenExpr(argExprs[0]).(*luaparser.StringExpr); literal {
 			sequencedExprs = nil
 		}
 	}
+	// A bganim clip name is a build-time asset key, never a runtime string.
+	// Keep the tick at its own argument position below.
+	skipBGAnimName := name == "bganim" && len(argExprs) != 0
+	var scenePrint scenePrintPlan
+	if name == "print" {
+		scenePrint = g.planScenePrint(argExprs)
+	}
+	if skipBGAnimName || scenePrint.literal {
+		sequencedExprs = argExprs[1:]
+	}
 	animationMethod, animationID := "", ""
-	if name == "anim" {
-		animationMethod, animationID = g.animationMethod(argExprs)
+	if isAnimationBuiltin(name) {
+		animationMethod, animationID = g.animationMethod(name, argExprs)
 		if animationID != "" {
 			sequencedExprs = argExprs[1:]
 		}
@@ -186,7 +200,7 @@ func (g *generator) emitBuiltin(name string, argExprs []luaparser.Expr, value bo
 	for i, value := range adjusted {
 		names[i] = adjustedLuaValue(value)
 	}
-	if skipMapLayerOperand {
+	if skipMapLayerOperand || skipBGAnimName || scenePrint.literal {
 		names = append([]string{""}, names...)
 	}
 	if animationID != "" {
@@ -218,6 +232,9 @@ func (g *generator) emitBuiltin(name string, argExprs []luaparser.Expr, value bo
 		return "rt.NilVal()"
 	}
 	switch name {
+	case "scene":
+		literal := unparenExpr(argExprs[0]).(*luaparser.StringExpr)
+		return void(fmt.Sprintf("c.QueueMode0Scene(%d)", g.opts.Mode0SceneIDs[literal.Value]))
 	case "pause":
 		return void("c.PauseEnableV(" + arg(0) + ")")
 	case "save_pending":
@@ -229,7 +246,7 @@ func (g *generator) emitBuiltin(name string, argExprs []luaparser.Expr, value bo
 			return void(call)
 		}
 		return void("c." + Builtins[name].GoName + "(" + argsUpTo(Builtins[name].MaxArgs) + ")")
-	case "anim":
+	case "anim", "animframe":
 		return void("c." + animationMethod + "V(" + argsUpTo(Builtins[name].MaxArgs) + ")")
 	case "cls", "pset", "line", "rect", "rectfill", "circ", "circfill", "sspr", "pspr", "clip", "color", "cursor":
 		return void("c." + Builtins[name].GoName + "(" + argsUpTo(Builtins[name].MaxArgs) + ")")
@@ -260,6 +277,29 @@ func (g *generator) emitBuiltin(name string, argExprs []luaparser.Expr, value bo
 			return void("c.PVariantStaticV(" + arg(0) + ")")
 		}
 		return void("c.PVariantV(" + arg(0) + ")")
+	case "windowmask":
+		if len(names) == 0 {
+			return void("c.WindowMask(-1,0)")
+		}
+		return void("c.WindowMask(" + arg(0) + ".Int()," + arg(1) + ".Int())")
+	case "windowspan":
+		if args, ok := g.typedDrawIntegers(adjusted, []int{0, 0, 0}); ok {
+			return void("c.WindowSpan(" + strings.Join(args, ",") + ")")
+		}
+		return void("c.WindowSpan(" + arg(0) + ".Int()," + arg(1) + ".Int()," + arg(2) + ".Int())")
+	case "bgcopy":
+		return void("c.BGCopy(" + arg(0) + ".Int()," + arg(1) + ".Int())")
+	case "bganim":
+		// The clip literal was resolved during renderer selection; only the
+		// scene tick reaches the generated helper, evaluated exactly once.
+		id, ok := staticBGAnimID(argExprs, g.opts)
+		if !ok {
+			g.setErr(fmt.Errorf("transpiler: %s: [M0_BGANIM_CLIP] bganim() requires a registered clip name literal", callPos))
+			return "rt.NilVal()"
+		}
+		return void(fmt.Sprintf("%s(c,%s)", bgAnimHelperName(id), arg(1)))
+	case "darkness":
+		return void("c.ScreenDarkness(" + arg(0) + ".Int())")
 	case "pal":
 		switch len(names) {
 		case 0:
@@ -282,14 +322,33 @@ func (g *generator) emitBuiltin(name string, argExprs []luaparser.Expr, value bo
 		return wrap("c.PgetV(" + argsUpTo(Builtins[name].MaxArgs) + ")")
 	case "print":
 		call := "gluPrintV(c," + arg(0) + "," + arg(1) + "," + arg(2) + "," + arg(3) + g.rootArgsFor(4, callPos) + ")"
-		if !g.opts.DisableLiteralPrintSpecialization && len(argExprs) != 0 {
+		if scenePrint.color != 0 {
+			call = g.scenePrintCall(scenePrint, arg)
+		} else if !g.opts.DisableLiteralPrintSpecialization && len(argExprs) != 0 {
 			if _, literal := unparenExpr(argExprs[0]).(*luaparser.StringExpr); literal {
 				// A static string cannot enter PrintV's Tostr allocation path, so
 				// no argument/root wrapper is required. This is also essential for
 				// a heapless build, whose root arrays are compile-only sentinels.
 				call = "c.PrintStaticV(" + arg(0) + "," + arg(1) + "," + arg(2) + "," + arg(3) + ")"
+
 			} else if g.mode0HeaplessPrintNumber(argExprs[0]) {
 				call = "c.PrintV(" + arg(0) + "," + arg(1) + "," + arg(2) + "," + arg(3) + ")"
+			}
+		}
+		if g.mode0TextBufferWords > 0 {
+			id := 0
+			for source, group := range g.opts.mode0TextGroups {
+				if source.Args[0].Pos() == callPos {
+					id = group
+					break
+				}
+			}
+			if id != 0 {
+				if _, literal := unparenExpr(argExprs[0]).(*luaparser.StringExpr); literal && !g.opts.DisableLiteralPrintSpecialization {
+					call = "gluPrintMode0StaticV(c," + arg(0) + "," + arg(1) + "," + arg(2) + "," + arg(3) + "," + strconv.Itoa(id) + ")"
+				} else {
+					call = "gluPrintMode0V(c," + arg(0) + "," + arg(1) + "," + arg(2) + "," + arg(3) + "," + strconv.Itoa(id) + g.rootArgsFor(4, callPos) + ")"
+				}
 			}
 		}
 		if value {
@@ -306,6 +365,9 @@ func (g *generator) emitBuiltin(name string, argExprs []luaparser.Expr, value bo
 		}
 		return wrap("rt.BoolVal(c.Fget(" + arg(0) + ".Int()," + arg(1) + ".Int()))")
 	case "fset":
+		// Both forms write to the active scene's flag array. Record the
+		// write at emission so this also covers calls in shared helpers.
+		g.flagsMutable = true
 		if len(names) < 3 {
 			return void("c.FsetByte(" + arg(0) + ".Int()," + arg(1) + ".Int())")
 		}

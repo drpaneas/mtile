@@ -69,6 +69,18 @@ class SiteTests(unittest.TestCase):
         self.assertIn('Mode 4 drawing', (self.output / 'api/rectfill.html').read_text())
         self.assertIn('Mode 0 with conditions', (self.output / 'api/spr.html').read_text())
 
+        for name in ('scene', 'darkness', 'windowmask', 'windowspan', 'bgcopy', 'bganim'):
+            with self.subTest(name=name):
+                self.assertIn('Mode 0 only', (self.output / f'api/{name}.html').read_text())
+
+    def test_authoring_and_room_guides_link_to_the_worked_example(self):
+        for topic, guide in [('editor', 'ai'), ('maps', 'map-rooms')]:
+            with self.subTest(guide=guide):
+                topic_page = self.pages[(self.output / f'topics/{topic}.html').resolve()]
+                guide_page = self.pages[(self.output / f'guides/{guide}.html').resolve()]
+                self.assertIn(f'../guides/{guide}.html', topic_page.links)
+                self.assertIn('two-moths.html', guide_page.links)
+
     def test_syntax_highlighting_in_guide_and_api_pages(self):
         for route in ('guides/first-game.html', 'api/btn.html'):
             with self.subTest(route=route):

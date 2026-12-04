@@ -9,6 +9,13 @@ import (
 	"github.com/drpaneas/mtile/runtime/hw"
 )
 
+func requireMutableMode0Sheet(t *testing.T) {
+	t.Helper()
+	if mode0SheetImmutable {
+		t.Skip("sset requires a mutable sheet")
+	}
+}
+
 func requireMode0LayerCount(t *testing.T, want int) {
 	t.Helper()
 	if mode0LayerCount != want {
@@ -290,6 +297,7 @@ func TestMode0MapCullsCellsOutsideViewportBeforeScreenWrapping(t *testing.T) {
 }
 
 func TestMode0SsetMsetAndFsetDirtyOnlyChangedHardware(t *testing.T) {
+	requireMutableMode0Sheet(t)
 	requireMode0LayerCount(t, 1)
 	hw.ResetForTest()
 	sheet := make([]byte, 16*8)
@@ -436,6 +444,7 @@ func TestMode0DrawTimeFsetAffectsNextFrameLikeMode4(t *testing.T) {
 }
 
 func TestMode0FinalizeInitCommitsSheetMutationsBeforeFirstFrame(t *testing.T) {
+	requireMutableMode0Sheet(t)
 	requireMode0LayerCount(t, 1)
 	hw.ResetForTest()
 	c := newMode0TestContext(t, 16, 8, 1, 1, make([]byte, 16*8), []uint16{1}, []byte{0, 0})

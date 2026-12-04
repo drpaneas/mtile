@@ -1,8 +1,9 @@
 package runtime
 
 import (
-	"github.com/drpaneas/mtile/runtime/hw"
 	"testing"
+
+	"github.com/drpaneas/mtile/runtime/hw"
 )
 
 func TestPauseDisabledByDefaultDeliversStartToGame(t *testing.T) {
@@ -63,18 +64,32 @@ func TestPauseEnablingDoesNotCaptureHeldMenuStart(t *testing.T) {
 func TestDisablingActivePauseRestoresAtPresentation(t *testing.T) {
 	hw.ResetForTest()
 	var c Context
+	var audio []bool
+	c.SetPauseAudio(func(paused bool) { audio = append(audio, paused) })
 	hw.SetReg16(hw.DISPCNT, 0x1454)
 	hw.SetReg32(hw.OAM, 0x12345678)
 	c.PauseEnableV(BoolVal(true))
 	pauseKeys(&c, 8)
+	if !hw.SoundOutputPaused() {
+		t.Fatal("Start left the speakers connected")
+	}
 	c.PreparePauseMenu()
 	c.PresentPauseMenu()
 	c.PauseEnableV(BoolVal(false))
 	pauseKeys(&c, 1)
-	if !c.PauseActive() || !c.pause.closing || c.Btn(ButtonA) {
+	if !c.PauseActive() || !c.pause.closing || c.Btn(ButtonA) || !hw.SoundOutputPaused() {
 		t.Fatal("disable resumed before restoring or leaked held input")
 	}
+	if len(audio) != 1 || !audio[0] {
+		t.Fatalf("score should still be paused until the overlay closes: %v", audio)
+	}
 	c.PresentPauseMenu()
+	if hw.SoundOutputPaused() {
+		t.Fatal("restoring the game left the speakers muted")
+	}
+	if len(audio) != 2 || audio[1] {
+		t.Fatalf("score should resume when the overlay closes: %v", audio)
+	}
 	if c.PauseActive() || hw.GetReg16(hw.DISPCNT) != 0x1454 || hw.GetReg32(hw.OAM) != 0x12345678 {
 		t.Fatal("disabled pause did not restore graphics")
 	}

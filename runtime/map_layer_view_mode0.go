@@ -21,7 +21,7 @@ type mapLayerViewRenderState struct {
 }
 
 func (view *MapLayerView) borrowRenderState(c *Context, layer int) {
-	if len(c.cart.Flags) < c.cart.SpriteN {
+	if len(c.cart.Flags) < c.cart.SpriteN || len(c.cart.Mode0BGTileEntries) != 0 {
 		view.fallback = true
 		return
 	}

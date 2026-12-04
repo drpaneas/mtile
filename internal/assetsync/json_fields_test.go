@@ -15,6 +15,7 @@ func TestAssetRecordsPreserveUnknownJSON(t *testing.T) {
 		&PosePartRecord{}, &PoseRecord{}, &PoseColorVariant{}, &PoseColorSwap{}, &PoseFile{},
 		&MapLayer{}, &Map{}, &AnimationWorkspace{}, &AnimationPage{}, &AnimationClip{},
 		&TileLink{}, &TileLinkFile{},
+		&BGAnimationTrack{}, &BGAnimationClip{}, &BGAnimationFile{},
 	} {
 		t.Run(reflect.TypeOf(value).Elem().Name(), func(t *testing.T) {
 			const source = `{"future":{"integer":9007199254740993,"decimal":1.234567890123456789,"array":[null,true,"café 🎮",{"x":1}]}}`

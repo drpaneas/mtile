@@ -3,6 +3,7 @@ package transpiler
 import (
 	"math"
 	"sort"
+	"unicode/utf8"
 
 	"github.com/drpaneas/mtile/internal/luaparser"
 	runtimeapi "github.com/drpaneas/mtile/runtime"
@@ -19,8 +20,54 @@ const (
 )
 
 type mode0TextAtlas struct {
-	keys  []uint16
+	keys  []uint32
 	tiles []uint32
+}
+
+func mode0TextPhysicalTiles(keys []uint32, opts Options) int {
+	count := 0
+	for _, key := range keys {
+		count += runtimeapi.Mode0GlyphTileCount(opts.Font, rune(key>>8))
+	}
+	if len(opts.PoseVariantNames) > 0 {
+		count = (count + 1) / 2
+	}
+	return count
+}
+
+func mode0TextBaseForOps(ops []mode0DrawOp, opts Options) int {
+	if mode0PackedText(ops, opts) {
+		return mode0TextPackedBase(ops, opts)
+	}
+	keys := mode0TextAtlasKeysForOps(ops)
+	if len(keys) == 0 {
+		return runtimeapi.Mode0ObjectTileLimit
+	}
+	return runtimeapi.Mode0TextBase(mode0TextPhysicalTiles(keys, opts))
+}
+
+// Ordinary packed sprites use a fixed cache at 416..447. A larger text bank
+// takes precedence; those sprites retain their exact per-cell representation.
+func mode0TextOverlapsPacking(chunk *luaparser.Chunk, opts Options) bool {
+	seen := map[uint32]bool{}
+	mode0EachStmt(chunk, func(stmt luaparser.Stmt) {
+		collectStmtExprs(stmt, func(expr luaparser.Expr) {
+			call, ok := expr.(*luaparser.CallExpr)
+			if !ok {
+				return
+			}
+			name, ok := callKey(call)
+			if !ok || name != "print" || len(call.Args) != 4 {
+				return
+			}
+			kind := mode0PrintTextComposite
+			if _, ok := unparenExpr(call.Args[0]).(*luaparser.StringExpr); ok {
+				kind = mode0PrintTextString
+			}
+			internMode0PrintCall(call, kind, seen)
+		})
+	})
+	return mode0TextPhysicalTiles(sortedMode0TextKeys(seen), opts) > runtimeapi.Mode0TextTileCount
 }
 
 type mode0PrintTextKind uint8
@@ -30,13 +77,14 @@ const (
 	mode0PrintTextEmpty
 	mode0PrintTextString
 	mode0PrintTextNumber
+	mode0PrintTextComposite
 )
 
 func classifyMode0PrintText(expr luaparser.Expr, eval *mode0NumEval, env mode0NumEnv, names map[string]bool) mode0PrintTextKind {
 	switch x := unparenExpr(expr).(type) {
 	case *luaparser.StringExpr:
-		for index := 0; index < len(x.Value); index++ {
-			if x.Value[index] < 32 || x.Value[index] > 126 {
+		for _, ch := range x.Value {
+			if ch < 32 || ch == 127 {
 				return mode0PrintTextInvalid
 			}
 		}
@@ -45,6 +93,16 @@ func classifyMode0PrintText(expr luaparser.Expr, eval *mode0NumEval, env mode0Nu
 		}
 		return mode0PrintTextString
 	default:
+		if x, ok := unparenExpr(expr).(*luaparser.BinaryExpr); ok && x.Op == luaparser.OpConcat {
+			if classifyMode0PrintText(x.Left, eval, env, names) != mode0PrintTextInvalid && classifyMode0PrintText(x.Right, eval, env, names) != mode0PrintTextInvalid {
+				return mode0PrintTextComposite
+			}
+		}
+		if x, ok := unparenExpr(expr).(*luaparser.CallExpr); ok {
+			if name, ok := callKey(x); ok && name == "tostr" && len(x.Args) == 1 && mode0PrintAlwaysNumber(x.Args[0], eval, env, names) {
+				return mode0PrintTextComposite
+			}
+		}
 		if mode0PrintAlwaysNumber(expr, eval, env, names) {
 			return mode0PrintTextNumber
 		}
@@ -65,6 +123,9 @@ func (g *generator) mode0HeaplessPrintNumber(expr luaparser.Expr) bool {
 func mode0PrintAlwaysNumber(expr luaparser.Expr, eval *mode0NumEval, env mode0NumEnv, names map[string]bool) bool {
 	if expr == nil {
 		return false
+	}
+	if width, _ := mode0CounterWidth(expr); width > 0 {
+		return true
 	}
 	if eval != nil {
 		if _, ok := eval.nums(expr, env); ok {
@@ -121,6 +182,44 @@ func mode0PrintAlwaysNumber(expr luaparser.Expr, eval *mode0NumEval, env mode0Nu
 	default:
 		return false
 	}
+}
+
+// flr(mid(lo, value, hi)) prints a bounded integer. Both the
+// monomorphic and boxed mid builtin supply numbers (the boxed fallback
+// converts a nonnumber to zero). Only exact 16.16 endpoints qualify.
+func mode0CounterWidth(expr luaparser.Expr) (width int, signed bool) {
+	floor, ok := unparenExpr(expr).(*luaparser.CallExpr)
+	if !ok || len(floor.Args) != 1 {
+		return 0, false
+	}
+	if name, _ := callKey(floor); name != "flr" {
+		return 0, false
+	}
+	mid, ok := unparenExpr(floor.Args[0]).(*luaparser.CallExpr)
+	if !ok || len(mid.Args) != 3 {
+		return 0, false
+	}
+	if name, _ := callKey(mid); name != "mid" {
+		return 0, false
+	}
+	lo, lok := staticNumberLiteral(mid.Args[0])
+	hi, hok := staticNumberLiteral(mid.Args[2])
+	if !lok || !hok || lo < -32768 || lo > hi || hi > 32767 || math.Trunc(lo) != lo || math.Trunc(hi) != hi {
+		return 0, false
+	}
+	for _, endpoint := range [2]int{int(lo), int(hi)} {
+		chars := 1
+		if endpoint < 0 {
+			chars++
+			endpoint = -endpoint
+		}
+		for endpoint >= 10 {
+			chars++
+			endpoint /= 10
+		}
+		width = max(width, chars)
+	}
+	return width, lo < 0
 }
 
 func mode0NumericNames(chunk *luaparser.Chunk) map[string]bool {
@@ -249,15 +348,40 @@ func mode0PrintOAMEntries(call *luaparser.CallExpr, kind mode0PrintTextKind) (in
 		if text == nil {
 			return 0, false
 		}
-		return len(text.Value), true
+		return utf8.RuneCountInString(text.Value), true
 	case mode0PrintTextNumber:
+		if width, _ := mode0CounterWidth(call.Args[0]); width > 0 {
+			return width, true
+		}
+		if call, ok := unparenExpr(call.Args[0]).(*luaparser.CallExpr); ok {
+			if name, ok := callKey(call); ok && (name == "flr" || name == "ceil") {
+				return 6, true
+			}
+		}
 		return mode0PrintNumberOAMEntries, true
+	case mode0PrintTextComposite:
+		return mode0PrintExprEntries(call.Args[0]), true
 	default:
 		return 0, false
 	}
 }
 
-func internMode0PrintCall(call *luaparser.CallExpr, kind mode0PrintTextKind, seen map[uint16]bool) {
+// A concat has a finite width when each leaf is a literal or a proven number.
+// Keep the original Lua evaluation and allocation behavior; this is only a
+// rendering-resource proof, not a rewrite of the expression.
+func mode0PrintExprEntries(expr luaparser.Expr) int {
+	switch x := unparenExpr(expr).(type) {
+	case *luaparser.StringExpr:
+		return utf8.RuneCountInString(x.Value)
+	case *luaparser.BinaryExpr:
+		if x.Op == luaparser.OpConcat {
+			return mode0PrintExprEntries(x.Left) + mode0PrintExprEntries(x.Right)
+		}
+	}
+	return mode0PrintNumberOAMEntries
+}
+
+func internMode0PrintCall(call *luaparser.CallExpr, kind mode0PrintTextKind, seen map[uint32]bool) {
 	if call == nil || len(call.Args) != 4 || seen == nil {
 		return
 	}
@@ -266,8 +390,8 @@ func internMode0PrintCall(call *luaparser.CallExpr, kind mode0PrintTextKind, see
 		return
 	}
 	color := byte(colorValue)
-	intern := func(ch byte) {
-		if ch < 32 || ch > 126 {
+	intern := func(ch rune) {
+		if ch < 32 || ch == 127 {
 			return
 		}
 		seen[runtimeapi.Mode0TextGlyphKey(ch, color)] = true
@@ -278,18 +402,49 @@ func internMode0PrintCall(call *luaparser.CallExpr, kind mode0PrintTextKind, see
 		if text == nil {
 			return
 		}
-		for index := 0; index < len(text.Value); index++ {
-			intern(text.Value[index])
+		for _, ch := range text.Value {
+			intern(ch)
 		}
 	case mode0PrintTextNumber:
-		for index := 0; index < len(mode0PrintNumberCharset); index++ {
-			intern(mode0PrintNumberCharset[index])
+		alphabet := mode0PrintNumberCharset
+		if width, signed := mode0CounterWidth(call.Args[0]); width > 0 {
+			alphabet = "0123456789"
+			if signed {
+				intern('-')
+			}
 		}
+		for _, ch := range alphabet {
+			intern(ch)
+		}
+	case mode0PrintTextComposite:
+		var walk func(luaparser.Expr)
+		walk = func(expr luaparser.Expr) {
+			switch x := unparenExpr(expr).(type) {
+			case *luaparser.StringExpr:
+				for _, ch := range x.Value {
+					intern(ch)
+				}
+			case *luaparser.BinaryExpr:
+				if x.Op == luaparser.OpConcat {
+					walk(x.Left)
+					walk(x.Right)
+					return
+				}
+				for _, ch := range mode0PrintNumberCharset {
+					intern(ch)
+				}
+			default:
+				for _, ch := range mode0PrintNumberCharset {
+					intern(ch)
+				}
+			}
+		}
+		walk(call.Args[0])
 	}
 }
 
-func sortedMode0TextKeys(seen map[uint16]bool) []uint16 {
-	keys := make([]uint16, 0, len(seen))
+func sortedMode0TextKeys(seen map[uint32]bool) []uint32 {
+	keys := make([]uint32, 0, len(seen))
 	for key := range seen {
 		keys = append(keys, key)
 	}
@@ -297,15 +452,15 @@ func sortedMode0TextKeys(seen map[uint16]bool) []uint16 {
 	return keys
 }
 
-func atlasFromMode0TextKeys(keys []uint16, fonts ...*runtimeapi.Font) mode0TextAtlas {
+func atlasFromMode0TextKeys(keys []uint32, fonts ...*runtimeapi.Font) mode0TextAtlas {
 	font := runtimeapi.DefaultFont()
 	if len(fonts) > 0 && fonts[0] != nil {
 		font = fonts[0]
 	}
 	atlas := mode0TextAtlas{keys: keys, tiles: make([]uint32, 0, len(keys)*32)}
 	for _, key := range keys {
-		tile := runtimeapi.BuildMode0GlyphTileWithFont(font, byte(key>>8), byte(key))
-		for offset := 0; offset < runtimeapi.Mode0GlyphTileCount(font, byte(key>>8))*64; offset += 4 {
+		tile := runtimeapi.BuildMode0GlyphTileWithFont(font, rune(key>>8), byte(key))
+		for offset := 0; offset < runtimeapi.Mode0GlyphTileCount(font, rune(key>>8))*64; offset += 4 {
 			atlas.tiles = append(atlas.tiles,
 				uint32(tile[offset])|uint32(tile[offset+1])<<8|uint32(tile[offset+2])<<16|uint32(tile[offset+3])<<24)
 		}
@@ -316,11 +471,11 @@ func atlasFromMode0TextKeys(keys []uint16, fonts ...*runtimeapi.Font) mode0TextA
 // mode0TextAtlasKeysForDraw returns the unique glyph/color tiles reachable from
 // direct _draw print statements. Renderer selection also walks helpers; generate
 // uses mode0TextAtlasKeysForOps so helper print(number) intern the digit bank.
-func mode0TextAtlasKeysForDraw(draw *luaparser.FunctionDeclStmt) []uint16 {
+func mode0TextAtlasKeysForDraw(draw *luaparser.FunctionDeclStmt) []uint32 {
 	if draw == nil {
 		return nil
 	}
-	seen := make(map[uint16]bool)
+	seen := make(map[uint32]bool)
 	for _, stmt := range draw.Body.Body {
 		callStmt, ok := stmt.(*luaparser.CallStmt)
 		if !ok {
@@ -335,8 +490,8 @@ func mode0TextAtlasKeysForDraw(draw *luaparser.FunctionDeclStmt) []uint16 {
 	return sortedMode0TextKeys(seen)
 }
 
-func mode0TextAtlasKeysForOps(ops []mode0DrawOp) []uint16 {
-	seen := make(map[uint16]bool)
+func mode0TextAtlasKeysForOps(ops []mode0DrawOp) []uint32 {
+	seen := make(map[uint32]bool)
 	for _, op := range ops {
 		if op.name != "print" {
 			continue

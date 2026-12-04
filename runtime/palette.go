@@ -22,6 +22,43 @@ func (c *Context) PaletteEntry(index int) uint16 {
 	return c.palette[index]
 }
 
+// PalRGB changes one authored BGR555 slot before display remaps and shade.
+// Index zero may still be transparent in sprites, regardless of its RGB.
+func (c *Context) PalRGB(index, color int) {
+	if uint(index) >= 256 || uint(color) >= 32768 {
+		return
+	}
+	c.ensurePaletteState()
+	if c.palette[index] != uint16(color) {
+		c.palette[index] = uint16(color)
+		c.paletteDirty = true
+	}
+}
+
+// PalShade offsets each final RGB555 channel by delta without changing the
+// authored palette or the mapping/transparency of any logical color ID.
+func (c *Context) PalShade(delta int) {
+	delta = max(-31, min(31, delta))
+	if c.paletteShade != delta {
+		c.paletteShade = delta
+		c.paletteDirty = true
+	}
+}
+
+func shadePaletteColor(color uint16, delta int) uint16 {
+	if delta == 0 {
+		return color
+	}
+	r := max(0, min(31, int(color&31)+delta))
+	g := max(0, min(31, int(color>>5&31)+delta))
+	b := max(0, min(31, int(color>>10&31)+delta))
+	return uint16(r | g<<5 | b<<10)
+}
+
+func (c *Context) rendererColor(index int) uint16 {
+	return shadePaletteColor(c.palette[c.rendererPaletteIndex(index)], c.paletteShade)
+}
+
 // Pal remaps color from onto to on one palette layer. layer 0 is draw-time;
 // layer 1 is display-time. Any other layer (including pal(2) / fillp) is
 // rejected. The transpiler supplies defaults, so this is never variadic.
@@ -112,14 +149,19 @@ func (c *Context) refreshSpriteFastFlags() {
 
 // ApplyDisplayPalette updates all 256 hardware entries. It uses 16-bit writes
 // because byte writes to GBA palette RAM duplicate across the halfword.
-func (c *Context) ApplyDisplayPalette() {
+func (c *Context) ApplyDisplayPalette() { c.applyDisplayPalette(false) }
+
+func (c *Context) applyDisplayPalette(blackBackdrop bool) {
 	c.ensurePaletteState()
 	if !c.paletteDirty {
 		return
 	}
 	for i := 0; i < 256; i += 2 {
-		lo := c.palette[c.rendererPaletteIndex(i)]
-		hi := c.palette[c.rendererPaletteIndex(i+1)]
+		lo := c.rendererColor(i)
+		hi := c.rendererColor(i + 1)
+		if blackBackdrop && i == 0 {
+			lo = 0
+		}
 		hw.SetPaletteRAM32(i, lo, hi)
 	}
 	c.paletteDirty = false

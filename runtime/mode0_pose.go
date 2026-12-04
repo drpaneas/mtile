@@ -50,17 +50,21 @@ func (c *Context) invalidateMode0PsprSource(tile int) {
 	}
 }
 
-func mode0PsprWindowAvailable(base, count int) bool {
+func (c *Context) mode0PsprWindowAvailable(base, count int) bool {
 	if base < 0 || count < 0 || base > mode0PsprWindowLimit-count {
 		return false
 	}
 	// Each optional atlas occupies one contiguous range. Check its overlap
 	// once, rather than revisiting every tile of an unchanged pose each draw.
-	return !mode0PackedObjectWindowReserved(base, count) && !mode0TextObjectWindowReserved(base, count)
+	return !mode0PackedObjectWindowReserved(base, count) && !c.mode0TextObjectWindowReserved(base, count)
 }
 
 func (c *Context) hasMode0PsprUploads() bool {
 	return c != nil && (c.mode0PsprDMALast > c.mode0PsprDMAFirst || c.mode0PsprFallback)
+}
+
+func (c *Context) mode0PreparedPoseTransfer() (tiles int, prepared bool) {
+	return max(0, c.mode0PsprDMALast-c.mode0PsprDMAFirst), !c.mode0PsprFallback
 }
 
 func (c *Context) claimMode0PsprWindow(site int, pending *mode0PsprPending) {
@@ -124,7 +128,7 @@ func (c *Context) mode0PSpr(site, windowBase, id, x, y int, flipX, flipY bool) {
 		objectStart, objectEnd := int(plan.Start), int(plan.Start)+int(plan.Count)
 		tileStart, tileEnd := int(plan.TileStart), int(plan.TileStart)+int(plan.TileCount)
 		if objectStart < 0 || objectEnd > len(c.cart.PoseOBJParts) || tileStart < 0 || tileEnd > len(c.cart.PoseOBJTiles) ||
-			!mode0PsprWindowAvailable(windowBase, int(plan.TileCount)) {
+			!c.mode0PsprWindowAvailable(windowBase, int(plan.TileCount)) {
 			return
 		}
 		if changed {
@@ -160,16 +164,31 @@ func (c *Context) mode0PSpr(site, windowBase, id, x, y int, flipX, flipY bool) {
 // This bank is immutable and occupies a compiler-proven disjoint OBJ range.
 // Changing poses, draw counts, flips or positions only changes OAM.
 func (c *Context) initMode0ResidentPoses() {
-	if c == nil || c.cart == nil || len(c.cart.PoseOBJResident) == 0 {
+	if c == nil {
+		return
+	}
+	c.bindMode0ResidentPoses()
+	c.uploadMode0SceneObjects()
+}
+
+// Poses can emit OAM once the range has been checked. The first commit
+// must upload the bank before displaying that OAM.
+func (c *Context) bindMode0ResidentPoses() {
+	c.mode0PoseResidentReady = false
+	if c.cart == nil || len(c.cart.PoseOBJResident) == 0 {
 		return
 	}
 	words, base := c.cart.PoseOBJResident, c.cart.PoseOBJResidentBase
-	if len(words)%16 != 0 || !mode0PsprWindowAvailable(base, len(words)/16) {
+	c.mode0PoseResidentReady = len(words)%16 == 0 && c.mode0PsprWindowAvailable(base, len(words)/16)
+}
+
+func (c *Context) uploadMode0SceneObjects() {
+	if !c.mode0PoseResidentReady {
 		return
 	}
+	words, base := c.cart.PoseOBJResident, c.cart.PoseOBJResidentBase
 	hw.CopyWordsToVRAM32DMA(words, hw.OBJVRAM+uintptr(base*64), len(words))
 	c.mode0UploadStats.ColdTileBytes += uint32(len(words) * 4)
-	c.mode0PoseResidentReady = true
 }
 
 func (c *Context) mode0ResidentPSpr(id, x, y int, flipX, flipY bool) {
@@ -239,7 +258,7 @@ func (c *Context) fillMode0PsprUniqueOrder(base int, parts []PosePart) int {
 		if c.mode0PsprLocalIndex(base, n, part.Tile) >= 0 {
 			continue
 		}
-		if !mode0PsprWindowAvailable(base+n, 1) {
+		if !c.mode0PsprWindowAvailable(base+n, 1) {
 			return -1
 		}
 		c.mode0PsprTiles[base+n] = part.Tile
@@ -281,7 +300,7 @@ func (c *Context) prepareMode0PsprStreams() {
 			}
 			for i := 0; i < pending.n; i++ {
 				dest := pending.base + i
-				if !mode0PsprWindowAvailable(dest, 1) {
+				if !c.mode0PsprWindowAvailable(dest, 1) {
 					continue
 				}
 				cell := c.poseBankCell(int(c.mode0PsprTiles[dest]))
@@ -328,7 +347,7 @@ func (c *Context) presentMode0PsprStreams() uint32 {
 		}
 		for i := 0; i < pending.n; i++ {
 			dest := pending.base + i
-			if !mode0PsprWindowAvailable(dest, 1) {
+			if !c.mode0PsprWindowAvailable(dest, 1) {
 				continue
 			}
 			cell := c.poseBankCell(int(c.mode0PsprTiles[dest]))

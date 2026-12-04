@@ -26,6 +26,7 @@ type Font struct {
 	CellHeight    int           `json:"cellHeight"`
 	Width         int           `json:"width"`
 	Height        int           `json:"height"`
+	Advance       int           `json:"advance,omitempty"`
 	Glyphs        []FontGlyph   `json:"glyphs"`
 }
 type FontGlyph struct {
@@ -40,6 +41,12 @@ func ValidateFont(f *Font) error {
 	}
 	if f.Version != 1 && f.Version != 2 {
 		return fmt.Errorf("font version must be 1 (legacy) or 2")
+	}
+	if f.Version == 1 && f.Advance != 0 {
+		return fmt.Errorf("custom font advance requires version 2")
+	}
+	if f.Advance < 0 || f.Advance > rt.FontAdvanceMax {
+		return fmt.Errorf("font advance must be 1..%d pixels or 0 for the default", rt.FontAdvanceMax)
 	}
 	if err := validatePaletteName(f.Name); err != nil {
 		return fmt.Errorf("font name: %w", err)

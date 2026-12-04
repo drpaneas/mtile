@@ -58,6 +58,23 @@ type MapEdit struct {
 	Used  uint16
 }
 
+// Bounds are conservative for each logical plane until Init clears the edits.
+// A zero right edge means no successful edit on that plane. They avoid sparse
+// hash probes for chunks/rows that cannot contain any overridden cell.
+type mapEditBounds struct {
+	left, top, right, bottom int
+}
+
+func (c *Context) noteMapEdit(layer, x, y int) {
+	b := &c.mapEditBounds[layer]
+	if b.right == 0 {
+		*b = mapEditBounds{x, y, x + 1, y + 1}
+		return
+	}
+	b.left, b.top = min(b.left, x), min(b.top, y)
+	b.right, b.bottom = max(b.right, x+1), max(b.bottom, y+1)
+}
+
 type MapError uint8
 
 const (
@@ -134,11 +151,12 @@ func (c *Context) mapStreamingSet(x, y int, value uint16) bool {
 			// No new edit can be admitted. Avoid loading an uncached chunk just
 			// to discover that the write must fail; a missing overlay entry
 			// means the ROM value is authoritative.
-			if uint64(index) >= uint64(len(c.mapROM)) {
+			base, readable := c.mapBaseCell(storageLayer, x, y, index)
+			if !readable {
 				c.mapError = MapCacheInvalid
 				return false
 			}
-			if c.mapROM[int(index)] != value {
+			if base != value {
 				c.mapError = MapEditFull
 			}
 			return false
@@ -162,6 +180,7 @@ func (c *Context) mapStreamingSet(x, y int, value uint16) bool {
 			c.mapError = MapEditFull
 			return false
 		}
+		c.noteMapEdit(0, x, y)
 	} else {
 		if c.cart.MapEdits[editSlot].Value == value {
 			return false
@@ -191,32 +210,19 @@ func (c *Context) mapStreamingSetLayer(layer, x, y int, value uint16) bool {
 		return false
 	}
 	index, ok := mapLayerCellIndex(storageLayer, x, y, c.cart.MapW, c.cart.MapH, mapMaskPopulation(c.cart.MapPlaneMask))
-	if !ok {
+	base, readable := c.mapBaseCell(storageLayer, x, y, index)
+	if !ok || !readable ||
+		len(c.cart.Map) != MapCacheCells || len(c.cart.MapChunks) != MapCacheSlots ||
+		len(c.cart.MapEdits) != MapEditCapacity {
 		c.mapError = MapCacheInvalid
 		return false
 	}
 	slot, editSlot := c.mapEditLookupSlot(index)
 	if editSlot < 0 {
-		if c.mapEditCount >= MapEditFillLimit {
-			if uint64(index) >= uint64(len(c.mapROM)) {
-				c.mapError = MapCacheInvalid
-				return false
-			}
-			if c.mapROM[int(index)] != value {
-				c.mapError = MapEditFull
-			}
-			return false
-		}
-		if slot < 0 {
-			slot = c.loadMapLayerChunk(layer, x/MapChunkWidth, y/MapChunkHeight)
-			if slot < 0 {
-				return false
-			}
-		}
-		localX := x % MapChunkWidth
-		localY := y % MapChunkHeight
-		cacheIndex := slot*MapChunkCells + localY*MapChunkWidth + localX
-		if c.cart.Map[cacheIndex] == value {
+		// Without an existing edit, the ROM cell is authoritative. A
+		// write can enter the sparse overlay without displacing a hot
+		// collision chunk. A later load applies the overlay as usual.
+		if base == value {
 			return false
 		}
 		editSlot = c.mapEditInsert(index, value)
@@ -224,6 +230,7 @@ func (c *Context) mapStreamingSetLayer(layer, x, y int, value uint16) bool {
 			c.mapError = MapEditFull
 			return false
 		}
+		c.noteMapEdit(layer, x, y)
 	} else {
 		if c.cart.MapEdits[editSlot].Value == value {
 			return false
@@ -267,8 +274,8 @@ func mapLayerCellIndex(layer, x, y, width, height, layers int) (uint32, bool) {
 }
 
 // mapEditLookup reads only the sparse overlay. It deliberately does not also
-// resolve the map chunk containing index: chunk loading calls this for all
-// 1,024 cells, and coupling an edit probe to a four-slot cache scan made a
+// resolve the map chunk containing index: chunk loading can call this up to
+// 1,024 times, and coupling an edit probe to a four-slot cache scan made a
 // cold streamed-map load needlessly expensive. Callers that need both use
 // mapEditLookupSlot instead.
 func (c *Context) mapEditLookup(index uint32) (uint16, bool) {
@@ -402,7 +409,7 @@ func (c *Context) touchMapChunk(slot int) {
 }
 
 func (c *Context) loadMapLayerChunk(layer, chunkX, chunkY int) int {
-	if len(c.mapROM) == 0 || len(c.cart.Map) != MapCacheCells ||
+	if !c.mapStorageReadable() || len(c.cart.Map) != MapCacheCells ||
 		len(c.cart.MapChunks) != MapCacheSlots || len(c.cart.MapEdits) != MapEditCapacity ||
 		layer < 0 || layer >= c.cart.MapLayers {
 		c.mapError = MapCacheInvalid
@@ -436,9 +443,23 @@ func (c *Context) loadMapLayerChunk(layer, chunkX, chunkY int) int {
 	// recomputing the cell index for each of the 1,024 cells.
 	mapW, mapH := c.cart.MapW, c.cart.MapH
 	layers := mapMaskPopulation(c.cart.MapPlaneMask)
+	// A pooled scene stores exactly this geometry, so each in-map row is one
+	// contiguous run of a single pool chunk and stays a direct row copy.
+	pooled := len(c.mapChunkIndex) != 0
 	x0 := chunkX * MapChunkWidth
 	width := min(MapChunkWidth, mapW-x0)
+	bounds := c.mapEditBounds[layer]
+	editLeft, editRight := max(0, bounds.left-x0), min(width, bounds.right-x0)
 	chunk := c.cart.Map[slot*MapChunkCells : (slot+1)*MapChunkCells]
+	// A complete, unedited scene chunk already has the cache's row stride.
+	// Resolve it once, including on the first collision read after a switch.
+	if mode0SceneBanks && pooled && bounds.right == 0 &&
+		width == MapChunkWidth && chunkY < mapH/MapChunkHeight {
+		if base, ok := c.mapPoolChunkBase(storageLayer, x0, chunkY*MapChunkHeight); ok {
+			copy(chunk, c.mapPool[base:base+MapChunkCells])
+			return slot
+		}
+	}
 	for localY := 0; localY < MapChunkHeight; localY++ {
 		row := chunk[localY*MapChunkWidth : (localY+1)*MapChunkWidth]
 		mapY := chunkY*MapChunkHeight + localY
@@ -448,9 +469,21 @@ func (c *Context) loadMapLayerChunk(layer, chunkX, chunkY int) int {
 		switch {
 		case mapY >= mapH || width <= 0:
 		case firstOK && lastOK:
-			filled = copy(row[:width], c.mapROM[first:int(first)+width])
-			if c.mapEditCount > 0 {
-				for localX := range filled {
+			if pooled {
+				// A nil pool row means the pool metadata disagrees with the
+				// geometry; copying it would silently publish zero cells.
+				poolRow := c.mapPoolRow(storageLayer, x0, mapY, width)
+				if poolRow == nil {
+					c.mapError = MapCacheInvalid
+					meta.Valid = 0
+					return -1
+				}
+				filled = copy(row[:width], poolRow)
+			} else {
+				filled = copy(row[:width], c.mapROM[first:int(first)+width])
+			}
+			if mapY >= bounds.top && mapY < bounds.bottom {
+				for localX := editLeft; localX < editRight; localX++ {
 					if edited, found := c.mapEditLookup(first + uint32(localX)); found {
 						row[localX] = edited
 					}
@@ -464,9 +497,11 @@ func (c *Context) loadMapLayerChunk(layer, chunkX, chunkY int) int {
 				value := uint16(0)
 				if mapX >= 0 && mapY >= 0 && mapX < mapW && mapY < mapH {
 					index, _ := mapLayerCellIndex(storageLayer, mapX, mapY, mapW, mapH, layers)
-					value = c.mapROM[int(index)]
-					if edited, found := c.mapEditLookup(index); found {
-						value = edited
+					value, _ = c.mapBaseCell(storageLayer, mapX, mapY, index)
+					if localX >= editLeft && localX < editRight && mapY >= bounds.top && mapY < bounds.bottom {
+						if edited, found := c.mapEditLookup(index); found {
+							value = edited
+						}
 					}
 				}
 				row[localX] = value

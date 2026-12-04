@@ -265,14 +265,15 @@ func (g *generator) emitAssign(b *sourceBuilder, s *luaparser.AssignStmt, indent
 	oldRoots := g.extraRoots
 	g.extraRoots = append([]string(nil), oldRoots...)
 	type lhs struct {
-		kind  int
-		mono  monoKind
-		dest  string
-		base  string
-		key   string
-		field string
-		cache string
-		view  string
+		kind       int
+		mono       monoKind
+		dest       string
+		base       string
+		key        string
+		field      string
+		cache      string
+		view       string
+		sceneArray bool
 	}
 	const (
 		lhsVar = iota
@@ -287,11 +288,11 @@ func (g *generator) emitAssign(b *sourceBuilder, s *luaparser.AssignStmt, indent
 		case *luaparser.VarExpr:
 			slots[i] = lhs{kind: lhsVar, mono: g.lookupKind(t.Name), dest: g.lookup(t.Name)}
 		case *luaparser.IndexExpr:
-			if name, _, ok := g.numericArrayIndex(t); ok {
+			if name, info, ok := g.numericArrayIndex(t); ok {
 				key := g.next("lhs")
 				b.line(pad + key + " := " + g.emitExprFlush(b, indent, t.Key))
 				g.extraRoots = append(g.extraRoots, key)
-				slots[i] = lhs{kind: lhsNumberArray, mono: monoNumber, base: g.lookup(name), key: key, view: g.borrowedNumberArrays[name]}
+				slots[i] = lhs{kind: lhsNumberArray, mono: monoNumber, base: g.lookup(name), key: key, view: g.borrowedNumberArrays[name], sceneArray: g.sceneNumberArray(info)}
 				continue
 			}
 			base := g.next("lhs")
@@ -344,7 +345,9 @@ func (g *generator) emitAssign(b *sourceBuilder, s *luaparser.AssignStmt, indent
 			b.line(pad + "\t_ = gluTableSetRooted(c, " + args + g.rootArgsFor(6, s.Pos()) + ")")
 			b.line(pad + "}")
 		case lhsNumberArray:
-			if slot.view != "" {
+			if slot.sceneArray {
+				b.line(pad + "gluSceneNumberArraySet(" + slot.base + "[:], " + slot.key + ".Int(), " + adjustedNumber(values[i]) + ")")
+			} else if slot.view != "" {
 				b.line(pad + "_ = " + slot.view + ".Set(" + slot.key + ".Int(), " + adjustedNumber(values[i]) + ")")
 			} else {
 				b.line(pad + "_ = c.NumberArraySet(" + slot.base + ", " + slot.key + ".Int(), " + adjustedNumber(values[i]) + ")")
@@ -389,14 +392,7 @@ func (g *generator) emitLocalAssign(b *sourceBuilder, s *luaparser.LocalAssignSt
 			return
 		}
 		if info := g.numericArrays[s.Names[0]]; info != nil && info.declaration == s {
-			array := g.lookup(s.Names[0])
-			errName := g.next("numArrayErr")
-			b.line(pad + "var " + errName + " rt.HeapError")
-			b.line(pad + array + ", " + errName + " = c.NewNumberArray(" + strconv.Itoa(info.length) + ")")
-			b.line(pad + "if " + errName + " != rt.HeapOK { " + array + " = rt.NilVal() }")
-			for index, field := range info.literal.Fields {
-				b.line(pad + "_ = c.NumberArraySet(" + array + ", " + strconv.Itoa(index+1) + ", " + g.emitNumberExpr(field.Value) + ")")
-			}
+			g.emitNumericArrayInit(b, s.Names[0], info, indent)
 			return
 		}
 	}
@@ -428,6 +424,24 @@ func (g *generator) emitLocalAssign(b *sourceBuilder, s *luaparser.LocalAssignSt
 	}
 	for i, name := range s.Names {
 		declare(name, values[i], kinds[i])
+	}
+}
+
+func (g *generator) emitNumericArrayInit(b *sourceBuilder, name string, info *numericArrayInfo, indent int) {
+	pad := strings.Repeat("\t", indent)
+	array := g.lookup(name)
+	if g.sceneNumberArray(info) {
+		for index, field := range info.literal.Fields {
+			b.line(pad + array + "[" + strconv.Itoa(index) + "] = " + g.emitNumberExpr(field.Value))
+		}
+		return
+	}
+	errName := g.next("numArrayErr")
+	b.line(pad + "var " + errName + " rt.HeapError")
+	b.line(pad + array + ", " + errName + " = c.NewNumberArray(" + strconv.Itoa(info.length) + ")")
+	b.line(pad + "if " + errName + " != rt.HeapOK { " + array + " = rt.NilVal() }")
+	for index, field := range info.literal.Fields {
+		b.line(pad + "_ = c.NumberArraySet(" + array + ", " + strconv.Itoa(index+1) + ", " + g.emitNumberExpr(field.Value) + ")")
 	}
 }
 
