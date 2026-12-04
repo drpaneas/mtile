@@ -24,7 +24,7 @@ type mode0TextState struct {
 	mode0TextDrawingBank, mode0TextDisplayBank                              int
 	mode0TextPrepared                                                       bool
 	mode0TextKeys                                                           []uint32
-	mode0TextLayout                                                         [Mode0TextMaxGlyphs]uint16
+	mode0TextLayout                                                         [mode0TextLayoutCapacity]uint16
 	mode0TextTileCount                                                      int
 	mode0TextBase                                                           int
 }
@@ -72,7 +72,7 @@ func (c *Context) LoadMode0TextAtlas(keys []uint32, tiles []uint32) bool {
 }
 
 func validMode0TextAtlas(font *Font, keys, tiles []uint32) bool {
-	if len(keys) > Mode0TextMaxGlyphs || len(tiles) > Mode0ObjectTileLimit*16 {
+	if len(keys) > mode0TextLayoutCapacity || len(tiles) > Mode0ObjectTileLimit*16 {
 		return false
 	}
 	units := 0

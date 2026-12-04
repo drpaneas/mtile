@@ -322,3 +322,19 @@ func TestMode0TextAtlasTilesStayReservedFromSpriteUploads(t *testing.T) {
 		t.Fatalf("reserved atlas tile was overwritten: got %#08x, want %#08x", got, want)
 	}
 }
+
+func TestMode0TextLayoutCapacity(t *testing.T) {
+	if mode0SceneBanks && mode0TextLayoutCapacity != Mode0TextMaxGlyphs {
+		t.Fatal("linked scenes need room for the largest destination atlas")
+	}
+	for _, n := range []int{Mode0TextGlyphLimit, Mode0TextGlyphLimit + 1} {
+		keys := make([]uint32, n)
+		for i := range keys {
+			keys[i] = Mode0TextGlyphKey('A', byte(i+1))
+		}
+		tiles := make([]uint32, n*16*Mode0GlyphTileCount(nil, 'A'))
+		if validMode0TextAtlas(nil, keys, tiles) != (n <= mode0TextLayoutCapacity) {
+			t.Fatalf("unexpected validation for %d keys with capacity %d", n, mode0TextLayoutCapacity)
+		}
+	}
+}

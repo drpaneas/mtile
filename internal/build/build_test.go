@@ -298,6 +298,8 @@ func TestMode0BuildTagsKeepObjectBackendDependencies(t *testing.T) {
 		{name: "generic objects", report: transpiler.RendererReport{Mode0Layers: 1, Mode0Objects: true}, want: "mtile_mode0,mtile_mode0_obj"},
 		{name: "sprites", report: transpiler.RendererReport{Mode0Layers: 1, Mode0Objects: true, Mode0PoseUnused: true}, want: "mtile_mode0,mtile_mode0_obj,mtile_mode0_no_pspr"},
 		{name: "text", report: transpiler.RendererReport{Mode0Layers: 1, Mode0Text: true, Mode0PoseUnused: true}, want: "mtile_mode0,mtile_mode0_obj,mtile_mode0_no_pspr,mtile_mode0_text"},
+		{name: "small atlas", report: transpiler.RendererReport{Mode0Layers: 1, Mode0Text: true, Mode0TextKeys: make([]uint32, 32)}, want: "mtile_mode0,mtile_mode0_obj,mtile_mode0_text,mtile_mode0_text_small"},
+		{name: "larger atlas", report: transpiler.RendererReport{Mode0Layers: 1, Mode0Text: true, Mode0TextKeys: make([]uint32, 33)}, want: "mtile_mode0,mtile_mode0_obj,mtile_mode0_text"},
 		{name: "packing", report: transpiler.RendererReport{Mode0Layers: 1, Mode0ObjectPacking: true, Mode0PoseUnused: true}, want: "mtile_mode0,mtile_mode0_obj,mtile_mode0_no_pspr,mtile_mode0_objpack"},
 		{name: "pose streaming", report: transpiler.RendererReport{Mode0Layers: 1, Mode0PoseStreaming: true}, want: "mtile_mode0,mtile_mode0_obj,mtile_mode0_pspr"},
 		{name: "resident poses", report: transpiler.RendererReport{Mode0Layers: 1, Mode0PoseResident: true}, want: "mtile_mode0,mtile_mode0_obj,mtile_mode0_pspr"},

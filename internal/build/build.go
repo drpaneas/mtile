@@ -900,6 +900,11 @@ func mode0BuildTags(report transpiler.RendererReport) string {
 	}
 	if report.Mode0Text {
 		tags += ",mtile_mode0_text"
+		// Only specialize when the compiler supplied a bounded glyph atlas.
+		// Scene banks keep the full layout for all linked destinations.
+		if n := len(report.Mode0TextKeys); n > 0 && n <= runtimebundle.Mode0TextGlyphLimit {
+			tags += ",mtile_mode0_text_small"
+		}
 	}
 	if report.Mode0ScanlineWindow {
 		tags += ",mtile_mode0_scanline_window"
