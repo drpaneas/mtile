@@ -77,10 +77,21 @@ at `examples/hello/game.gba`.
 Each desktop also builds `examples/imported-audio` five times from fresh
 project copies, home directories and compiler caches. The verifier compares
 the cartridges byte for byte. It plays the imported WAV and PSG note and checks
-250 frames of stereo audio against the original recording from the packaged
+250 frames of stereo audio against the v0.2.0 reference from the packaged
 emulator. The workflow compares the five platforms' ROM SHA-256
 digests before it creates a draft. Use `--audio-digest FILE` to save the
 digest when running the verifier locally.
+
+To establish the v0.2.0 reference, we played the same 250 frames of
+`examples/imported-audio` on revisions `a693f18` and `a79c23f` in the
+pinned mGBA player. Both produced 199,317 stereo sample pairs and
+responded to the same buttons. At the end of each frame the 1,056-byte
+Maxmod DMA buffer and GBA sound registers 0x04000060–0x0400008F
+matched the previous build byte for byte. The imported song and WAV aligned
+most closely about 0.21 ms later in the new build. The PSG note
+aligned within one output sample. The recordings differ slightly
+even after alignment. The verifier requires the exact new recording
+on every desktop.
 
 Before creating or updating the draft, the workflow downloads the five candidate
 archives from the packaging jobs and checks their standalone examples on native
